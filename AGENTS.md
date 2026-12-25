@@ -98,6 +98,28 @@ Make a wrong state impossible to write, so nothing has to check for it later.
 - Comments explain a rule, an owner or a surprising choice, not what the next
   line does. Public items say what they promise.
 
+## Cargo Features
+
+The app decides what it compiles. Put a part behind a feature when it brings a
+dependency, a runtime, a database or a platform that some app does without.
+
+- Keep `default` empty, so an app names what it wants and gains nothing it did
+  not ask for. The crate must be useful with no features.
+- Name a feature for what it gives, such as `async` or `cron`, not for the
+  crate behind it. Make that dependency `optional` and enable it with `dep:`.
+- Features only add. Cargo turns on every feature any crate in the build asks
+  for, so one must never change what existing code does, remove an item or
+  exclude another feature. Offer a choice between two as two items, as with
+  `Store` and `AsyncStore`.
+- Gate a whole module or item in one place, next to its export, rather than
+  scattering `#[cfg]` through function bodies. A feature that adds an enum
+  variant needs `#[non_exhaustive]` on the enum.
+- Do not add one for a few lines with no dependency: each doubles the
+  combinations to keep working.
+- List a crate's features, and what each brings, in its documentation.
+  `scripts/check-features.sh` lints and tests it with none, with each alone
+  and with all.
+
 ## Compatibility
 
 - Apps save these types. A change to a serialized name or shape must still
