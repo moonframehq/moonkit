@@ -9,4 +9,5 @@ ci:
     cargo test --locked --workspace --all-features
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
     ./scripts/check-boundaries.sh
+    ./scripts/check-file-size.sh
     cargo +1.91 check --locked --workspace --all-features

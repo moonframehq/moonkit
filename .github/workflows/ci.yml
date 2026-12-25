@@ -31,6 +31,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
       - run: ./scripts/check-boundaries.sh
+      - run: ./scripts/check-file-size.sh
       - name: Oldest supported toolchain
         run: cargo +1.91 check --locked --workspace --all-features
 
