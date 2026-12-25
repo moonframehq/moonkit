@@ -1,6 +1,6 @@
 //! What a store promises, checked through both traits.
 
-#![allow(clippy::unwrap_used)] // Helpers outside #[test] functions.
+#![allow(clippy::panic, clippy::unwrap_used)] // Helpers outside #[test] functions.
 
 use {
     moonkit_schedule::{
