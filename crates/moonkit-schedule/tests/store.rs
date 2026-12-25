@@ -1,28 +1,13 @@
-//! What a store promises, checked through both traits.
+//! What a store promises, checked through the blocking trait.
 
-#![allow(clippy::panic, clippy::unwrap_used)] // Helpers outside #[test] functions.
+#![allow(clippy::unwrap_used)] // Helpers outside #[test] functions.
 
 use {
-    moonkit_schedule::{
-        AsyncStore, Claim, Job, MemoryStore, Phase, Run, Store, Trigger, UnixMillis,
-    },
-    std::{
-        convert::Infallible,
-        pin::pin,
-        sync::Arc,
-        task::{Context, Poll, Waker},
-    },
+    moonkit_schedule::{Claim, Job, MemoryStore, Phase, Run, Store, Trigger, UnixMillis},
+    std::convert::Infallible,
 };
 
 type Memory = MemoryStore<String, u32>;
-
-/// The memory store never waits, so one poll ends any of its futures.
-fn ready<T>(future: impl Future<Output = T>) -> T {
-    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(value) => value,
-        Poll::Pending => panic!("a memory store waited"),
-    }
-}
 
 fn job(id: &str) -> Job<String> {
     let trigger = Trigger::every_secs(60).unwrap();
@@ -78,18 +63,4 @@ fn runs_are_the_latest_oldest_first_and_pruned_by_start() {
     assert_eq!(store.prune_runs(UnixMillis(20)).unwrap(), 2);
     assert_eq!(details(store.runs("a", 10).unwrap()), [2, 3]);
     assert!(store.runs("b", 10).unwrap().is_empty());
-}
-
-#[test]
-fn an_async_store_can_be_chosen_at_launch() {
-    let store: Arc<dyn AsyncStore<String, u32, Error = Infallible>> = Arc::new(Memory::default());
-    ready(async {
-        store.save_job(&job("a")).await.unwrap();
-        store.finish_run(&job("b"), &run("b", 10, 1)).await.unwrap();
-        assert_eq!(store.jobs().await.unwrap(), [job("a"), job("b")]);
-        assert_eq!(details(store.runs("b", 1).await.unwrap()), [1]);
-        assert_eq!(store.prune_runs(UnixMillis(11)).await.unwrap(), 1);
-        assert!(store.remove_job("a").await.unwrap());
-        assert!(!store.remove_job("a").await.unwrap());
-    });
 }

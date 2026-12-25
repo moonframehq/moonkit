@@ -11,13 +11,20 @@ version.workspace      = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# `AsyncStore`, for apps whose database is async.
+async = ["dep:async-trait"]
+# `Trigger::Cron` and `CronExpr`.
+cron = ["dep:cron"]
+
 [dependencies]
-async-trait.workspace = true
-chrono.workspace      = true
-chrono-tz.workspace   = true
-cron.workspace        = true
-serde.workspace       = true
-thiserror.workspace   = true
+async-trait         = { optional = true, workspace = true }
+chrono.workspace    = true
+chrono-tz.workspace = true
+cron                = { optional = true, workspace = true }
+serde.workspace     = true
+thiserror.workspace = true
 
 [dev-dependencies]
 chrono.workspace     = true

@@ -6,7 +6,17 @@
 //! [`Timing::finish`].
 //!
 //! It can keep a [`Timing`] in jobs of its own, or use [`Job`] and implement
-//! [`Store`] or [`AsyncStore`], whichever suits its database.
+//! [`Store`] or `AsyncStore`, whichever suits its database.
+//!
+//! # Features
+//!
+//! None is on by default.
+//!
+//! - `async` adds `AsyncStore`, for a database such as `sqlx`.
+//! - `cron` adds `Trigger::Cron` and `CronExpr`. Without it, reading a saved
+//!   cron trigger is an error.
+//!
+//! # Example
 //!
 //! ```
 //! use moonkit_schedule::{Claim, Missed, Phase, Timing, Trigger, UnixMillis};
@@ -26,7 +36,10 @@
 //! # Ok::<(), moonkit_schedule::Error>(())
 //! ```
 
+#[cfg(feature = "async")]
+mod async_store;
 mod calendar;
+#[cfg(feature = "cron")]
 mod cron_expr;
 mod error;
 mod job;
@@ -36,13 +49,16 @@ mod timing;
 mod trigger;
 
 pub use {
-    async_trait::async_trait,
     calendar::{Day, Days, TimeOfDay},
-    cron_expr::CronExpr,
     error::{Error, Result},
     job::{Job, Run},
-    store::{AsyncStore, MemoryStore, Store},
+    store::{MemoryStore, Store},
     time::{UnixMillis, Zone},
     timing::{Claim, Missed, Phase, Running, State, Timing},
     trigger::Trigger,
 };
+
+#[cfg(feature = "cron")]
+pub use cron_expr::CronExpr;
+#[cfg(feature = "async")]
+pub use {async_store::AsyncStore, async_trait::async_trait};

@@ -1,10 +1,9 @@
-//! Where an app keeps its jobs. Implement the one that suits the database:
-//! [`Store`] for a blocking one such as `rusqlite`, [`AsyncStore`] for one
-//! such as `sqlx`. Both promise the same, and neither needs a runtime here.
+//! Where an app keeps its jobs. Implement the trait that suits the database:
+//! [`Store`] for a blocking one such as `rusqlite`, or `AsyncStore`, behind
+//! the `async` feature, for one such as `sqlx`. Both promise the same.
 
 use {
     crate::{Job, Run, UnixMillis},
-    async_trait::async_trait,
     std::{
         collections::BTreeMap,
         convert::Infallible,
@@ -41,37 +40,9 @@ pub trait Store<P, D> {
     fn prune_runs(&self, before: UnixMillis) -> Result<u64, Self::Error>;
 }
 
-/// [`Store`] for an async database. It can be a trait object, so an app can
-/// choose its store at launch: `Arc<dyn AsyncStore<P, D, Error = E>>`.
-/// Implement it under `#[async_trait]`, re-exported by this crate.
-#[async_trait]
-pub trait AsyncStore<P, D>: Send + Sync {
-    type Error;
-
-    /// Every job, in any order.
-    async fn jobs(&self) -> Result<Vec<Job<P>>, Self::Error>;
-
-    /// Adds a job, or replaces the one with its id.
-    async fn save_job(&self, job: &Job<P>) -> Result<(), Self::Error>;
-
-    /// Removes a job, and says whether it was there. Its runs stay until
-    /// [`Self::prune_runs`].
-    async fn remove_job(&self, id: &str) -> Result<bool, Self::Error>;
-
-    /// Adds a run that ended and saves its job, both or neither: a crash
-    /// between the two would run the job again.
-    async fn finish_run(&self, job: &Job<P>, run: &Run<D>) -> Result<(), Self::Error>;
-
-    /// A job's `limit` most recently started runs, oldest first.
-    async fn runs(&self, job_id: &str, limit: usize) -> Result<Vec<Run<D>>, Self::Error>;
-
-    /// Removes the runs of every job started before `before`, and says how
-    /// many.
-    async fn prune_runs(&self, before: UnixMillis) -> Result<u64, Self::Error>;
-}
-
 /// Keeps everything in memory, for tests and jobs that need not outlive the
-/// app. It is both a [`Store`] and an [`AsyncStore`].
+/// app. With the `async` feature it is an
+/// `AsyncStore` too.
 #[derive(Debug)]
 pub struct MemoryStore<P, D>(Mutex<Records<P, D>>);
 
@@ -135,38 +106,5 @@ impl<P: Clone, D: Clone> Store<P, D> for MemoryStore<P, D> {
         let mut records = self.records();
         let old = records.runs.partition_point(|run| run.started_at < before);
         Ok(records.runs.drain(..old).len() as u64)
-    }
-}
-
-#[async_trait]
-impl<P, D> AsyncStore<P, D> for MemoryStore<P, D>
-where
-    P: Clone + Send + Sync,
-    D: Clone + Send + Sync,
-{
-    type Error = Infallible;
-
-    async fn jobs(&self) -> Result<Vec<Job<P>>, Infallible> {
-        Store::jobs(self)
-    }
-
-    async fn save_job(&self, job: &Job<P>) -> Result<(), Infallible> {
-        Store::save_job(self, job)
-    }
-
-    async fn remove_job(&self, id: &str) -> Result<bool, Infallible> {
-        Store::<P, D>::remove_job(self, id)
-    }
-
-    async fn finish_run(&self, job: &Job<P>, run: &Run<D>) -> Result<(), Infallible> {
-        Store::finish_run(self, job, run)
-    }
-
-    async fn runs(&self, job_id: &str, limit: usize) -> Result<Vec<Run<D>>, Infallible> {
-        Store::<P, D>::runs(self, job_id, limit)
-    }
-
-    async fn prune_runs(&self, before: UnixMillis) -> Result<u64, Infallible> {
-        Store::<P, D>::prune_runs(self, before)
     }
 }
