@@ -1,5 +1,5 @@
 [package]
-description            = "When jobs run: triggers, next-run times and job states, with no clock, storage or UI"
+description            = "When jobs run: triggers, next-run times and job states, with no clock, database or UI"
 edition.workspace      = true
 license.workspace      = true
 name                   = "moonkit-schedule"
@@ -11,10 +11,18 @@ version.workspace      = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# `AsyncStore`, for apps whose database is async.
+async = ["dep:async-trait"]
+# `Trigger::Cron` and `CronExpr`.
+cron = ["dep:cron"]
+
 [dependencies]
+async-trait         = { optional = true, workspace = true }
 chrono.workspace    = true
 chrono-tz.workspace = true
-cron.workspace      = true
+cron                = { optional = true, workspace = true }
 serde.workspace     = true
 thiserror.workspace = true
 

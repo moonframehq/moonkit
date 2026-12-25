@@ -1,5 +1,5 @@
 use {
-    crate::{CronExpr, Days, Error, TimeOfDay, UnixMillis, Zone, calendar},
+    crate::{Days, Error, Result, TimeOfDay, UnixMillis, Zone, calendar},
     serde::{Deserialize, Serialize},
     std::{iter, num::NonZeroU64},
 };
@@ -25,19 +25,20 @@ pub enum Trigger {
         days: Days,
         zone: Zone,
     },
-    /// See [`CronExpr`] for how this differs from Unix cron.
-    Cron { expr: CronExpr, zone: Zone },
+    /// See [`CronExpr`](crate::CronExpr) for how this differs from Unix cron.
+    #[cfg(feature = "cron")]
+    Cron { expr: crate::CronExpr, zone: Zone },
 }
 
 impl Trigger {
-    pub fn every_ms(every_ms: u64) -> Result<Self, Error> {
+    pub fn every_ms(every_ms: u64) -> Result<Self> {
         Ok(Self::Every {
             every_ms: NonZeroU64::new(every_ms).ok_or(Error::Interval)?,
             anchor: None,
         })
     }
 
-    pub fn every_secs(seconds: u64) -> Result<Self, Error> {
+    pub fn every_secs(seconds: u64) -> Result<Self> {
         Self::every_ms(seconds.saturating_mul(1000))
     }
 
@@ -54,6 +55,7 @@ impl Trigger {
                 next_interval(*every_ms, anchor.or(phase).unwrap_or(after), after)
             },
             Self::Calendar { time, days, zone } => calendar::next(*time, *days, *zone, after),
+            #[cfg(feature = "cron")]
             Self::Cron { expr, zone } => expr.next(*zone, after),
         }
     }

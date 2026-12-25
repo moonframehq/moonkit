@@ -8,10 +8,13 @@ Moonframe to use them.
 
 | Crate | What it does |
 | --- | --- |
-| [`moonkit-schedule`](crates/moonkit-schedule) | When jobs run: triggers, next-run times and job states |
+| [`moonkit-schedule`](crates/moonkit-schedule) | When jobs run: triggers, next-run times, job states, and blocking and async `Store` traits |
+
+Each crate starts small, and an app turns on the features it wants. Moltis, for
+example, needs cron triggers and an async store:
 
 ```toml
-moonkit-schedule = { git = "https://github.com/moonframehq/moonkit", rev = "..." }
+moonkit-schedule = { features = ["async", "cron"], git = "https://github.com/moonframehq/moonkit", rev = "..." }
 ```
 
 To work on a crate beside an app, patch it to a checkout in the app's

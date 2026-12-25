@@ -1,5 +1,5 @@
 use {
-    crate::{Error, UnixMillis, Zone},
+    crate::{Error, Result, UnixMillis, Zone},
     cron::Schedule,
     serde::{Deserialize, Serialize},
     std::{fmt, str::FromStr, sync::Arc},
@@ -40,14 +40,14 @@ impl CronExpr {
 impl FromStr for CronExpr {
     type Err = Error;
 
-    fn from_str(text: &str) -> Result<Self, Error> {
+    fn from_str(text: &str) -> Result<Self> {
         // The crate wants seconds first; five fields gain them, and any year.
         let schedule = text
             .parse::<Schedule>()
             .or_else(|_| format!("0 {text} *").parse::<Schedule>())
-            .map_err(|error| Error::Cron {
+            .map_err(|source| Error::Cron {
                 expr: text.to_owned(),
-                reason: error.to_string(),
+                source: Box::new(source),
             })?;
         Ok(Self {
             text: text.to_owned(),
@@ -67,7 +67,7 @@ impl Eq for CronExpr {}
 impl TryFrom<String> for CronExpr {
     type Error = Error;
 
-    fn try_from(text: String) -> Result<Self, Error> {
+    fn try_from(text: String) -> Result<Self> {
         text.parse()
     }
 }
