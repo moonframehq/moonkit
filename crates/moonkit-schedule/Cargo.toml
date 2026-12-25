@@ -1,0 +1,23 @@
+[package]
+description            = "When jobs run: triggers, next-run times and job states, with no clock, storage or UI"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonkit-schedule"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace    = true
+chrono-tz.workspace = true
+cron.workspace      = true
+serde.workspace     = true
+thiserror.workspace = true
+
+[dev-dependencies]
+chrono.workspace     = true
+serde_json.workspace = true

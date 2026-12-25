@@ -1,0 +1,29 @@
+[workspace]
+members  = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+edition      = "2024"
+license      = "MIT"
+publish      = false
+repository   = "https://github.com/moonframehq/moonkit"
+# The oldest toolchain an app using these crates declares (Moltis).
+rust-version = "1.91"
+version      = "0.1.0"
+
+[workspace.lints.rust]
+unsafe_code           = "deny"
+unused_qualifications = "deny"
+
+[workspace.lints.clippy]
+expect_used = "deny"
+unwrap_used = "deny"
+
+[workspace.dependencies]
+chrono     = { default-features = false, features = ["std"], version = "0.4" }
+chrono-tz  = "0.10"
+# Same minor version as Moltis: it decides which day a saved job runs.
+cron       = "0.13"
+serde      = { features = ["derive"], version = "1" }
+serde_json = "1"
+thiserror  = "2"

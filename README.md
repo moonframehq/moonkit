@@ -1,0 +1,38 @@
+# Moonkit
+
+Rust crates shared by [Moonframe](https://github.com/moonframehq/moonframe),
+[Moltis](https://github.com/moltis-org/moltis) and
+[Sheprd](https://github.com/sheprd-labs/sheprd). They hold state and rules and
+draw nothing, so each app puts its own interface on them. You do not need
+Moonframe to use them.
+
+| Crate | What it does |
+| --- | --- |
+| [`moonkit-schedule`](crates/moonkit-schedule) | When jobs run: triggers, next-run times and job states |
+
+```toml
+moonkit-schedule = { git = "https://github.com/moonframehq/moonkit", rev = "..." }
+```
+
+To work on a crate beside an app, patch it to a checkout in the app's
+`Cargo.toml`:
+
+```toml
+[patch."https://github.com/moonframehq/moonkit"]
+moonkit-schedule = { path = "../moonkit/crates/moonkit-schedule" }
+```
+
+## What belongs here
+
+- At least two apps use it, and their own copies go away when they adopt it.
+- It depends on no app and no UI toolkit. `scripts/check-boundaries.sh` checks
+  this in CI.
+- It leaves storage, threads and the async runtime to the app where it can.
+  Moltis and Moonframe link different SQLite versions, which cannot share one
+  program, so a crate that stores in SQLite must be separate and optional.
+- It builds with Rust 1.91, the oldest version these apps declare.
+
+Nothing is frozen yet: pin a commit.
+
+`just ci` runs what CI does. It needs the nightly toolchain, for `rustfmt`,
+and Rust 1.91.

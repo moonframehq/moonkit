@@ -1,0 +1,40 @@
+//! When jobs run, and where each one stands.
+//!
+//! Everything here is a pure function of the times it is given: no clock, no
+//! thread, no async runtime, no storage and no UI. An app sleeps until
+//! [`Timing::wake_at`], calls [`Timing::claim`], does the work, calls
+//! [`Timing::finish`], and saves the [`Timing`] however it saves its jobs.
+//!
+//! ```
+//! use moonkit_schedule::{Claim, Missed, Phase, Timing, Trigger, UnixMillis};
+//!
+//! let trigger = Trigger::every_secs(60)?;
+//! let mut timing = Timing::armed(&trigger, UnixMillis(0));
+//! assert_eq!(timing.wake_at(), Some(UnixMillis(60_000)));
+//!
+//! let now = UnixMillis(60_005);
+//! let Claim::Run { scheduled_at } = timing.claim(&trigger, Missed::Latest, now) else {
+//!     panic!("it is due");
+//! };
+//! assert_eq!(scheduled_at, UnixMillis(60_000));
+//! // The app does the work here.
+//! timing.finish(&trigger, Phase::Scheduled, UnixMillis(61_000));
+//! assert_eq!(timing.wake_at(), Some(UnixMillis(120_000)));
+//! # Ok::<(), moonkit_schedule::Error>(())
+//! ```
+
+mod calendar;
+mod cron_expr;
+mod error;
+mod time;
+mod timing;
+mod trigger;
+
+pub use {
+    calendar::{Day, Days, TimeOfDay},
+    cron_expr::CronExpr,
+    error::Error,
+    time::{UnixMillis, Zone},
+    timing::{Claim, Missed, Phase, Running, State, Timing},
+    trigger::Trigger,
+};
