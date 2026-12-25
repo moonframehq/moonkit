@@ -1,5 +1,5 @@
 use {
-    crate::{CronExpr, Days, Error, TimeOfDay, UnixMillis, Zone, calendar},
+    crate::{CronExpr, Days, Error, Result, TimeOfDay, UnixMillis, Zone, calendar},
     serde::{Deserialize, Serialize},
     std::{iter, num::NonZeroU64},
 };
@@ -30,14 +30,14 @@ pub enum Trigger {
 }
 
 impl Trigger {
-    pub fn every_ms(every_ms: u64) -> Result<Self, Error> {
+    pub fn every_ms(every_ms: u64) -> Result<Self> {
         Ok(Self::Every {
             every_ms: NonZeroU64::new(every_ms).ok_or(Error::Interval)?,
             anchor: None,
         })
     }
 
-    pub fn every_secs(seconds: u64) -> Result<Self, Error> {
+    pub fn every_secs(seconds: u64) -> Result<Self> {
         Self::every_ms(seconds.saturating_mul(1000))
     }
 

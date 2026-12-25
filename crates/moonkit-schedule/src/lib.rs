@@ -39,7 +39,7 @@ pub use {
     async_trait::async_trait,
     calendar::{Day, Days, TimeOfDay},
     cron_expr::CronExpr,
-    error::Error,
+    error::{Error, Result},
     job::{Job, Run},
     store::{AsyncStore, MemoryStore, Store},
     time::{UnixMillis, Zone},

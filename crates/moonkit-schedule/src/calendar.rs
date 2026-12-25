@@ -1,7 +1,7 @@
 //! A time of day on some days of the week.
 
 use {
-    crate::{Error, UnixMillis, Zone},
+    crate::{Error, Result, UnixMillis, Zone},
     chrono::{Datelike, LocalResult, NaiveDateTime, NaiveTime, TimeDelta, TimeZone},
     serde::{Deserialize, Serialize},
     std::{fmt, str::FromStr},
@@ -22,7 +22,7 @@ impl FromStr for TimeOfDay {
     type Err = Error;
 
     /// `HH:MM`, in 24-hour form.
-    fn from_str(text: &str) -> Result<Self, Error> {
+    fn from_str(text: &str) -> Result<Self> {
         let digits = |part: &str| {
             let two = part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit());
             two.then(|| part.parse().ok()).flatten()
@@ -36,7 +36,7 @@ impl FromStr for TimeOfDay {
 impl TryFrom<String> for TimeOfDay {
     type Error = Error;
 
-    fn try_from(text: String) -> Result<Self, Error> {
+    fn try_from(text: String) -> Result<Self> {
         text.parse()
     }
 }
@@ -87,7 +87,7 @@ impl Days {
     pub const WEEKDAYS: Self = Self(0b001_1111);
     pub const WEEKENDS: Self = Self(0b110_0000);
 
-    pub fn new(days: impl IntoIterator<Item = Day>) -> Result<Self, Error> {
+    pub fn new(days: impl IntoIterator<Item = Day>) -> Result<Self> {
         let set = days.into_iter().fold(0, |set, day| set | 1 << day as u8);
         if set == 0 {
             return Err(Error::NoDays);
@@ -111,7 +111,7 @@ impl Days {
 impl TryFrom<Vec<Day>> for Days {
     type Error = Error;
 
-    fn try_from(days: Vec<Day>) -> Result<Self, Error> {
+    fn try_from(days: Vec<Day>) -> Result<Self> {
         Self::new(days)
     }
 }

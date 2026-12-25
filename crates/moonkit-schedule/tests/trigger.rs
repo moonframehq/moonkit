@@ -66,7 +66,7 @@ fn an_interval_counts_from_its_anchor_then_the_phase_then_after() {
     assert_eq!(next(&free, 200_000, Some(20_000)), Some(260_000));
     assert_eq!(next(&anchored(10_000), 130_000, Some(5)), Some(190_000));
     assert_eq!(next(&anchored(200_000), 100_000, None), Some(200_000));
-    assert_eq!(Trigger::every_ms(0), Err(Error::Interval));
+    assert!(matches!(Trigger::every_ms(0), Err(Error::Interval)));
 }
 
 #[test]
@@ -153,8 +153,10 @@ fn bad_parts_are_refused() {
         assert!(text.parse::<TimeOfDay>().is_err(), "{text}");
     }
     assert!("Mars/Olympus".parse::<Zone>().is_err());
-    assert!("not valid".parse::<CronExpr>().is_err());
-    assert_eq!(Days::new([]), Err(Error::NoDays));
+    let error = "not valid".parse::<CronExpr>().unwrap_err();
+    assert!(matches!(&error, Error::Cron { expr, .. } if expr == "not valid"));
+    assert!(std::error::Error::source(&error).is_some());
+    assert!(matches!(Days::new([]), Err(Error::NoDays)));
 }
 
 #[test]

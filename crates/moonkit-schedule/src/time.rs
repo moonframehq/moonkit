@@ -1,5 +1,5 @@
 use {
-    crate::Error,
+    crate::{Error, Result},
     chrono::{DateTime, Utc},
     serde::{Deserialize, Serialize},
     std::{fmt, str::FromStr},
@@ -44,7 +44,7 @@ impl Zone {
 impl FromStr for Zone {
     type Err = Error;
 
-    fn from_str(name: &str) -> Result<Self, Error> {
+    fn from_str(name: &str) -> Result<Self> {
         name.parse()
             .map(Self)
             .map_err(|_| Error::Zone(name.to_owned()))
@@ -54,7 +54,7 @@ impl FromStr for Zone {
 impl TryFrom<String> for Zone {
     type Error = Error;
 
-    fn try_from(name: String) -> Result<Self, Error> {
+    fn try_from(name: String) -> Result<Self> {
         name.parse()
     }
 }
