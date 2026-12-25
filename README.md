@@ -8,7 +8,7 @@ Moonframe to use them.
 
 | Crate | What it does |
 | --- | --- |
-| [`moonkit-schedule`](crates/moonkit-schedule) | When jobs run: triggers, next-run times and job states |
+| [`moonkit-schedule`](crates/moonkit-schedule) | When jobs run: triggers, next-run times, job states, and blocking and async `Store` traits |
 
 ```toml
 moonkit-schedule = { git = "https://github.com/moonframehq/moonkit", rev = "..." }

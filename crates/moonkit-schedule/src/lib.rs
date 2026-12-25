@@ -1,9 +1,12 @@
 //! When jobs run, and where each one stands.
 //!
 //! Everything here is a pure function of the times it is given: no clock, no
-//! thread, no async runtime, no storage and no UI. An app sleeps until
-//! [`Timing::wake_at`], calls [`Timing::claim`], does the work, calls
-//! [`Timing::finish`], and saves the [`Timing`] however it saves its jobs.
+//! thread, no async runtime, no database and no UI. An app sleeps until
+//! [`Timing::wake_at`], calls [`Timing::claim`], does the work, and calls
+//! [`Timing::finish`].
+//!
+//! It can keep a [`Timing`] in jobs of its own, or use [`Job`] and implement
+//! [`Store`] or [`AsyncStore`], whichever suits its database.
 //!
 //! ```
 //! use moonkit_schedule::{Claim, Missed, Phase, Timing, Trigger, UnixMillis};
@@ -26,14 +29,19 @@
 mod calendar;
 mod cron_expr;
 mod error;
+mod job;
+mod store;
 mod time;
 mod timing;
 mod trigger;
 
 pub use {
+    async_trait::async_trait,
     calendar::{Day, Days, TimeOfDay},
     cron_expr::CronExpr,
     error::Error,
+    job::{Job, Run},
+    store::{AsyncStore, MemoryStore, Store},
     time::{UnixMillis, Zone},
     timing::{Claim, Missed, Phase, Running, State, Timing},
     trigger::Trigger,
