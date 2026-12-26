@@ -192,9 +192,17 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "cron",
+ "moonkit-time",
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "moonkit-time"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

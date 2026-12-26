@@ -1,7 +1,7 @@
 //! A time of day on some days of the week.
 
 use {
-    crate::{Error, Result, UnixMillis, Zone},
+    crate::{Error, Result, UnixMillis, Zone, time::utc},
     chrono::{Datelike, LocalResult, NaiveDateTime, NaiveTime, TimeDelta, TimeZone},
     serde::{Deserialize, Serialize},
     std::{fmt, str::FromStr},
@@ -134,7 +134,7 @@ pub(crate) fn next(
     zone: Zone,
     after: UnixMillis,
 ) -> Option<UnixMillis> {
-    let today = after.utc()?.with_timezone(&zone.0).date_naive();
+    let today = utc(after)?.with_timezone(&zone.0).date_naive();
     // A week finds any day; the second covers one whose time has just passed
     // or that a zone left out when it crossed the date line.
     (0..=14).find_map(|offset| {

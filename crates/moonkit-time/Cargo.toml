@@ -1,0 +1,15 @@
+[package]
+description            = "An instant in milliseconds, the one time type Moonkit's crates share"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonkit-time"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true

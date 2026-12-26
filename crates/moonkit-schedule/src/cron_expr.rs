@@ -1,5 +1,5 @@
 use {
-    crate::{Error, Result, UnixMillis, Zone},
+    crate::{Error, Result, UnixMillis, Zone, time::utc},
     cron::Schedule,
     serde::{Deserialize, Serialize},
     std::{fmt, str::FromStr, sync::Arc},
@@ -31,7 +31,7 @@ impl CronExpr {
     }
 
     pub(crate) fn next(&self, zone: Zone, after: UnixMillis) -> Option<UnixMillis> {
-        let after = after.utc()?.with_timezone(&zone.0);
+        let after = utc(after)?.with_timezone(&zone.0);
         let next = self.schedule.after(&after).next()?;
         Some(UnixMillis(next.timestamp_millis()))
     }

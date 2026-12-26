@@ -9,6 +9,7 @@ Moonframe to use them.
 | Crate | What it does |
 | --- | --- |
 | [`moonkit-schedule`](crates/moonkit-schedule) | When jobs run: triggers, next-run times, job states, and blocking and async `Store` traits |
+| [`moonkit-time`](crates/moonkit-time) | The time type the other crates share and export again |
 
 Each crate starts small, and an app turns on the features it wants. Moltis, for
 example, needs cron triggers and an async store:

@@ -52,8 +52,9 @@ pub use {
     calendar::{Day, Days, TimeOfDay},
     error::{Error, Result},
     job::{Job, Run},
+    moonkit_time::UnixMillis,
     store::{MemoryStore, Store},
-    time::{UnixMillis, Zone},
+    time::Zone,
     timing::{Claim, Missed, Phase, Running, State, Timing},
     trigger::Trigger,
 };
