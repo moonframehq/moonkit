@@ -1,0 +1,101 @@
+use {
+    crate::Transcript,
+    moonkit_time::UnixMillis,
+    std::{ops::RangeInclusive, time::Duration},
+};
+
+/// How fast a [`Replay`] goes through the time between two messages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pace {
+    /// How many seconds pass in one of playing.
+    pub speed: f64,
+    /// The least time between two messages, so that each can be seen.
+    pub least: Duration,
+    /// The most time without one: quiet hours longer than this are folded.
+    /// `None` plays them in full.
+    pub most: Option<Duration>,
+}
+
+impl Default for Pace {
+    /// An hour in half a minute, with a message at least every 0.4 and at most
+    /// every 1.2 seconds.
+    fn default() -> Self {
+        Self {
+            speed: 120.,
+            least: Duration::from_millis(400),
+            most: Some(Duration::from_millis(1200)),
+        }
+    }
+}
+
+/// Turns time spent playing into the time that is shown, and back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replay {
+    /// Where each stretch begins, in playing time and in the time shown, and
+    /// the end of the last. Both only go up. Never empty.
+    stops: Vec<(Duration, UnixMillis)>,
+}
+
+impl Replay {
+    /// Plays the messages of `transcript` within `span`.
+    pub fn new(transcript: &Transcript, span: RangeInclusive<UnixMillis>, pace: Pace) -> Self {
+        let (from, to) = (*span.start(), *span.end());
+        let mut stops = vec![(Duration::ZERO, from)];
+        let mut played = Duration::ZERO;
+        let times = transcript.messages.iter().map(|message| message.at);
+        let within = times.filter(|at| (from..=to).contains(at));
+        for at in within.chain([to.max(from)]) {
+            let before = stops.last().map_or(from, |(_, before)| *before);
+            played += pace.time(before, at);
+            stops.push((played, at));
+        }
+        Self { stops }
+    }
+
+    /// How long it plays.
+    pub fn length(&self) -> Duration {
+        self.stops.last().map_or(Duration::ZERO, |(end, _)| *end)
+    }
+
+    /// The time shown after playing for `played`.
+    pub fn time_at(&self, played: Duration) -> UnixMillis {
+        let next = self.stops.partition_point(|(start, _)| *start <= played);
+        let Some(&(start, from)) = self.stops.get(next.saturating_sub(1)) else {
+            return UnixMillis(0);
+        };
+        let Some(&(end, to)) = self.stops.get(next) else {
+            return from;
+        };
+        let part = part(played.as_secs_f64(), start.as_secs_f64(), end.as_secs_f64());
+        let passed = (to.0 - from.0) as f64 * part;
+        UnixMillis(from.0 + passed as i64)
+    }
+
+    /// How long it has played when it shows `at`.
+    pub fn played_at(&self, at: UnixMillis) -> Duration {
+        let next = self.stops.partition_point(|(_, time)| *time <= at);
+        let Some(&(start, from)) = self.stops.get(next.saturating_sub(1)) else {
+            return Duration::ZERO;
+        };
+        let Some(&(end, to)) = self.stops.get(next) else {
+            return self.length();
+        };
+        start + (end - start).mul_f64(part(at.0 as f64, from.0 as f64, to.0 as f64))
+    }
+}
+
+impl Pace {
+    fn time(self, from: UnixMillis, to: UnixMillis) -> Duration {
+        let passed = (to.0 - from.0).max(0) as f64 / 1000. / self.speed;
+        let time = Duration::try_from_secs_f64(passed).unwrap_or(self.least);
+        time.min(self.most.unwrap_or(Duration::MAX)).max(self.least)
+    }
+}
+
+/// How far `at` is from `start` to `end`, from 0 to 1.
+fn part(at: f64, start: f64, end: f64) -> f64 {
+    if end <= start {
+        return 0.;
+    }
+    ((at - start) / (end - start)).clamp(0., 1.)
+}
