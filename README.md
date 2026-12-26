@@ -10,6 +10,8 @@ Moonframe to use them.
 | --- | --- |
 | [`moonkit-schedule`](crates/moonkit-schedule) | When jobs run: triggers, next-run times, job states, and blocking and async `Store` traits |
 
+[PLAN.md](PLAN.md) lists the crates to move here next, and in what order.
+
 Each crate starts small, and an app turns on the features it wants. Moltis, for
 example, needs cron triggers and an async store:
 
