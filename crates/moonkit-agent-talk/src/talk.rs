@@ -6,7 +6,7 @@ use {
     },
     moonkit_time::UnixMillis,
     serde::{Deserialize, Serialize},
-    std::collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
+    std::collections::{BTreeMap, HashMap, HashSet},
 };
 
 /// All that was heard, in any order and from any number of logs.
@@ -14,11 +14,8 @@ use {
 pub struct Talk {
     agents: BTreeMap<AgentId, Agent>,
     messages: Vec<Message<Address>>,
-    /// Where each message is in `messages`.
-    heard: HashMap<MessageId, usize>,
+    heard: HashSet<MessageId>,
     found: HashMap<Address, AgentId>,
-    /// Whose a name was and when, by messages both sides logged.
-    names: BTreeSet<(String, UnixMillis, AgentId)>,
 }
 
 /// Who there is and what was said, each message in order of time and between
@@ -46,42 +43,19 @@ impl Talk {
                     },
                 }
             },
-            Event::Message(message) => match self.heard.entry(message.id.clone()) {
-                Entry::Occupied(at) => {
-                    let at = *at.get();
-                    self.meet(at, message);
-                },
-                Entry::Vacant(new) => {
-                    new.insert(self.messages.len());
+            Event::Message(message) => {
+                if self.heard.insert(message.id.clone()) {
                     self.messages.push(Message {
                         from: message.from.shortened(),
                         to: message.to.shortened(),
                         words: message.words.shortened(),
                         ..message
                     });
-                },
+                }
             },
             Event::Found { address, agent } => {
                 self.found.insert(address.shortened(), agent);
             },
-        }
-    }
-
-    /// Adds what `other`, the same message out of another log, says of who the
-    /// one at `at` is between.
-    fn meet(&mut self, at: usize, other: Message<Address>) {
-        let Some(known) = self.messages.get_mut(at) else {
-            return;
-        };
-        known.at = known.at.min(other.at);
-        for (known_as, other) in [(&mut known.from, other.from), (&mut known.to, other.to)] {
-            let (name, agent) = match (&*known_as, other) {
-                (Address::Name(name), Address::Agent(agent)) => (name.clone(), agent),
-                (Address::Agent(agent), Address::Name(name)) => (name, agent.clone()),
-                _ => continue,
-            };
-            self.names.insert((name, known.at, agent.clone()));
-            *known_as = Address::Agent(agent);
         }
     }
 
@@ -186,9 +160,6 @@ impl<'a> Known<'a> {
 
     /// Learns whose the names are that sessions call each other by.
     fn names(&mut self, pairs: &Pairs<'_>) {
-        for (name, at, agent) in &self.talk.names {
-            self.learn(Address::Name(name.clone()), *at, agent);
-        }
         for (name, message, agent) in &pairs.names {
             self.learn(Address::clone(name), message.at, agent);
         }

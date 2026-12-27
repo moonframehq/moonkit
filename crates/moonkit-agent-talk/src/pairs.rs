@@ -1,5 +1,4 @@
-//! Which message one session logged as sent is which another logged as got,
-//! for logs that give the two no id in common.
+//! Which message one session logged as sent is which another logged as got.
 
 use {
     crate::{Address, AgentId, Kind, Message, MessageId, Words},
@@ -22,13 +21,61 @@ pub(crate) struct Pairs<'a> {
 impl<'a> Pairs<'a> {
     /// Pairs `messages`, which are in order of time. One that two agents may
     /// have sent is left alone: a wrong sender is worse than an unknown one.
-    /// So is one with an id both logs share, whose twin has the same.
     pub(crate) fn new(messages: &[&'a Message<Address>]) -> Self {
+        let mut pairs = Self::default();
+        pairs.by_id(messages);
+        pairs.by_words(messages);
+        pairs
+    }
+
+    /// Pairs the copies that share an id. Who sent a message picked its id, and
+    /// may have used that of another: only one copy sent and one got, of the
+    /// same words, are the same message.
+    fn by_id(&mut self, messages: &[&'a Message<Address>]) {
+        let mut copies: HashMap<(&str, &Words), Vec<&'a Message<Address>>> = HashMap::new();
+        for message in messages.iter().filter(|said| said.kind == Kind::Message) {
+            if let Some(id) = message.id.shared() {
+                copies
+                    .entry((id, &message.words))
+                    .or_default()
+                    .push(message);
+            }
+        }
+        for copies in copies.into_values() {
+            let [one, other] = copies[..] else {
+                continue;
+            };
+            for (sent, got) in [(one, other), (other, one)] {
+                if let (Address::Agent(from), Address::Name(_)) = (&sent.from, &sent.to)
+                    && let (Address::Name(_), Address::Agent(by)) = (&got.from, &got.to)
+                    && from != by
+                {
+                    self.pair(sent, from, got, by);
+                    self.names.push((&sent.to, sent, by));
+                }
+            }
+        }
+    }
+
+    fn pair(
+        &mut self,
+        sent: &'a Message<Address>,
+        from: &'a AgentId,
+        got: &'a Message<Address>,
+        by: &'a AgentId,
+    ) {
+        self.twice.insert(&got.id);
+        self.got_by.insert(&sent.id, by);
+        self.names.push((&got.from, got, from));
+    }
+
+    /// Pairs those of older logs, which share no id.
+    fn by_words(&mut self, messages: &[&'a Message<Address>]) {
         let mut sent: HashMap<&Words, Sent<'a>> = HashMap::new();
         let mut got = Vec::new();
         for message in messages
             .iter()
-            .filter(|said| said.kind == Kind::Message && !said.id.is_shared())
+            .filter(|said| said.kind == Kind::Message && said.id.shared().is_none())
         {
             match (&message.from, &message.to) {
                 (Address::Agent(from), Address::Name(_)) => {
@@ -39,19 +86,15 @@ impl<'a> Pairs<'a> {
                 _ => {},
             }
         }
-        let mut pairs = Self::default();
         for (got, by) in got {
             let Some(twin) = sent.get_mut(&got.words).and_then(|sent| sent.twin(got, by)) else {
                 continue;
             };
-            pairs.twice.insert(&got.id);
-            pairs.got_by.insert(&twin.sent.id, by);
-            pairs.names.push((&got.from, got, twin.from));
+            self.pair(twin.sent, twin.from, got, by);
             if twin.one_name {
-                pairs.names.push((&twin.sent.to, twin.sent, by));
+                self.names.push((&twin.sent.to, twin.sent, by));
             }
         }
-        pairs
     }
 }
 

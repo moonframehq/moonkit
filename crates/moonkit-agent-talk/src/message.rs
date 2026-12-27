@@ -22,16 +22,20 @@ pub(crate) fn start(text: &str) -> (&str, bool) {
 #[serde(transparent)]
 pub struct MessageId(pub String);
 
-const SHARED: &str = "msg/";
+const BETWEEN: &str = "msg/";
 
 impl MessageId {
-    /// The id of a message between sessions that the logs of both give it.
-    pub(crate) fn shared(id: &str) -> Self {
-        Self(format!("{SHARED}{id}"))
+    /// The id of one log's copy of a message between sessions: `own` in that
+    /// log, and `shared` in both. Who sends a message picks the shared one, so
+    /// it alone does not say that two copies are one message.
+    pub(crate) fn between(own: &str, shared: &str) -> Self {
+        Self(format!("{BETWEEN}{own}#{shared}"))
     }
 
-    pub(crate) fn is_shared(&self) -> bool {
-        self.0.starts_with(SHARED)
+    /// The id the other log's copy has too.
+    pub(crate) fn shared(&self) -> Option<&str> {
+        let (_, shared) = self.0.strip_prefix(BETWEEN)?.split_once('#')?;
+        Some(shared)
     }
 }
 

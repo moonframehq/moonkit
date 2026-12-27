@@ -153,11 +153,11 @@ impl Page<'_> {
         self.told.push(Event::Message(message));
     }
 
-    /// A message between sessions, by the id both their logs give it.
+    /// A message between sessions, with the id both their logs give it.
     fn sent(&mut self, id: Option<&str>, from: Address, to: Address, words: Words) {
         let mut message = self.message(from, to, Kind::Message, words);
         if let Some(id) = id {
-            message.id = MessageId::shared(id);
+            message.id = MessageId::between(&message.id.0, id);
         }
         self.told.push(Event::Message(message));
     }
