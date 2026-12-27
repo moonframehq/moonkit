@@ -1,6 +1,7 @@
 use {
     crate::{Approval, Kind, Party, Transcript},
     moonkit_time::UnixMillis,
+    std::collections::{HashMap, HashSet, hash_map::Entry},
 };
 
 /// How a [`Transcript`] stands at one time.
@@ -33,7 +34,7 @@ impl Transcript {
     #[must_use]
     pub fn moment(&self, at: UnixMillis) -> Moment {
         let said = self.messages.partition_point(|message| message.at <= at);
-        let mut waits: Vec<Wait> = Vec::new();
+        let mut waits = Waits::default();
         for message in &self.messages[..said] {
             let (from, to) = (&message.from, &message.to);
             match message.kind {
@@ -43,17 +44,10 @@ impl Transcript {
                 | Kind::Start
                 | Kind::Plan(Approval::Asked)
                 | Kind::Permission(Approval::Asked) => {
-                    // Asked again, it is the first asking that counts.
-                    if !waits.iter().any(|wait| wait.who == *from && wait.on == *to) {
-                        waits.push(Wait {
-                            who: from.clone(),
-                            on: to.clone(),
-                            since: message.at,
-                        });
-                    }
+                    waits.asked(from, to, message.at);
                     // A person who writes has also read what they were asked.
                     if message.kind == Kind::Prompt {
-                        waits.retain(|wait| wait.who != *to || wait.on != Party::User);
+                        waits.answered(to, &Party::User);
                     }
                 },
                 Kind::Reply
@@ -62,17 +56,80 @@ impl Transcript {
                 | Kind::Report
                 | Kind::Plan(Approval::Given | Approval::Refused)
                 | Kind::Permission(Approval::Given | Approval::Refused) => {
-                    waits.retain(|wait| wait.who != *to || wait.on != *from);
+                    waits.answered(to, from);
                 },
-                // Whoever is stopped owes nothing more, and waits for no one.
-                Kind::Stop => {
-                    waits.retain(|wait| wait.on != *to && wait.who != *to);
-                    // A sub-agent that says so of itself.
-                    waits.retain(|wait| wait.who != *to || wait.on != *from);
-                },
+                // A sub-agent tells the one that started it that it was stopped.
+                Kind::Stop if self.started(to, from) => waits.stopped(from),
+                Kind::Stop => waits.stopped(to),
                 Kind::Message | Kind::Typed | Kind::Continued | Kind::Shared(_) | Kind::Woken => {},
             }
         }
-        Moment { said, waits }
+        Moment {
+            said,
+            waits: waits.in_order(),
+        }
+    }
+
+    /// Whether `parent` started `helper`.
+    fn started(&self, parent: &Party, helper: &Party) -> bool {
+        let (Party::Agent(parent), Party::Agent(helper)) = (parent, helper) else {
+            return false;
+        };
+        let agent = self.agents.binary_search_by(|agent| agent.id.cmp(helper));
+        agent.is_ok_and(|at| self.agents[at].parent.as_ref() == Some(parent))
+    }
+}
+
+/// Who waits on whom, found from either side: a long log may leave many
+/// waiting.
+#[derive(Default)]
+struct Waits<'a> {
+    /// By who waits and on whom: which wait it is, counted up, and since when.
+    since: HashMap<(&'a Party, &'a Party), (usize, UnixMillis)>,
+    /// Both sides of each wait, by either.
+    of: HashMap<&'a Party, HashSet<(&'a Party, &'a Party)>>,
+    asked: usize,
+}
+
+impl<'a> Waits<'a> {
+    /// Asked again, it is the first asking that counts.
+    fn asked(&mut self, who: &'a Party, on: &'a Party, at: UnixMillis) {
+        let Entry::Vacant(wait) = self.since.entry((who, on)) else {
+            return;
+        };
+        wait.insert((self.asked, at));
+        self.asked += 1;
+        for party in [who, on] {
+            self.of.entry(party).or_default().insert((who, on));
+        }
+    }
+
+    fn answered(&mut self, who: &'a Party, on: &'a Party) {
+        if self.since.remove(&(who, on)).is_none() {
+            return;
+        }
+        for party in [who, on] {
+            if let Some(waits) = self.of.get_mut(party) {
+                waits.remove(&(who, on));
+            }
+        }
+    }
+
+    /// Whoever is stopped owes nothing more, and waits for no one.
+    fn stopped(&mut self, party: &'a Party) {
+        for (who, on) in self.of.remove(party).unwrap_or_default() {
+            self.answered(who, on);
+        }
+    }
+
+    fn in_order(self) -> Vec<Wait> {
+        let mut waits: Vec<_> = self.since.into_iter().collect();
+        waits.sort_unstable_by_key(|(_, (asked, _))| *asked);
+        let waits = waits.into_iter().map(|((who, on), (_, since))| Wait {
+            who: who.clone(),
+            on: on.clone(),
+            since,
+        });
+        waits.collect()
     }
 }

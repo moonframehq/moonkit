@@ -2,8 +2,8 @@
 
 use {
     moonkit_agent_talk::{
-        Address, AgentId, Event, Kind, Message, MessageId, Pace, Party, Replay, Talk, Transcript,
-        UnixMillis, Words,
+        Address, Agent, AgentId, App, Event, Kind, Message, MessageId, Pace, Party, Replay, Talk,
+        Transcript, UnixMillis, Words,
     },
     std::time::Duration,
 };
@@ -74,6 +74,96 @@ fn a_stop_ends_what_was_asked_of_it_and_what_it_waited_for() {
         said(3, Address::User, agent("a"), Kind::Stop),
     ]);
     assert!(talk.moment(UnixMillis::from_secs(3)).waits.is_empty());
+}
+
+#[test]
+fn a_sub_agent_that_was_stopped_does_not_stop_who_started_it() {
+    let helper = Agent {
+        parent: Some(AgentId("a".to_owned())),
+        ..Agent::new(AgentId("b".to_owned()), App::Claude)
+    };
+    let talk = transcript([
+        Event::Agent(helper),
+        said(1, Address::User, agent("a"), Kind::Prompt),
+        said(2, agent("a"), agent("b"), Kind::Task),
+        said(3, agent("a"), agent("c"), Kind::Task),
+        said(4, agent("b"), agent("a"), Kind::Stop),
+    ]);
+    let moment = talk.moment(UnixMillis::from_secs(4));
+    assert!(moment.works(&party("a")) && moment.works(&party("c")));
+    assert!(!moment.works(&party("b")));
+}
+
+fn name(name: &str) -> Address {
+    Address::Name(name.to_owned())
+}
+
+/// `sent` as it is in the log of who got it.
+fn got(id: usize, second: i64, from: Address, to: Address) -> Event {
+    Event::Message(Message {
+        id: MessageId(format!("got {id}")),
+        at: UnixMillis::from_secs(second),
+        from,
+        to,
+        kind: Kind::Message,
+        words: Words::new("x"),
+    })
+}
+
+#[test]
+fn the_same_words_from_two_senders_are_told_apart_by_who_got_them() {
+    // Both say "x" at once. Who got it cannot be who sent it.
+    let talk = transcript([
+        said(1, agent("a"), name("bee"), Kind::Message),
+        said(2, agent("a"), name("bee"), Kind::Message),
+        said(3, agent("b"), name("ay"), Kind::Message),
+        got(1, 3, name("ay"), agent("b")),
+        got(2, 4, name("bee"), agent("a")),
+    ]);
+    let between: Vec<_> = talk.messages.iter().map(|m| (&m.from, &m.to)).collect();
+    let (a, b) = (party("a"), party("b"));
+    assert_eq!(between, [(&a, &b), (&a, &b), (&b, &a)]);
+}
+
+#[test]
+fn the_same_words_much_later_are_another_message() {
+    let talk = transcript([
+        said(1, agent("a"), name("bee"), Kind::Message),
+        got(1, HOUR, name("ay"), agent("b")),
+    ]);
+    assert_eq!(talk.messages.len(), 2);
+}
+
+/// Comparing each message with every other would take minutes.
+#[test]
+fn a_log_full_of_messages_between_agents_is_read_at_once() {
+    const MANY: usize = 50_000;
+    let mut talk = Talk::default();
+    for at in 0..MANY {
+        let second = at as i64;
+        let id = |what: &str| MessageId(format!("{what} {at}"));
+        let who = agent(&format!("chat {at}"));
+        let message = |id, from, to, kind| {
+            Event::Message(Message {
+                id,
+                at: UnixMillis::from_secs(second / 1000),
+                from,
+                to,
+                kind,
+                words: Words::new("the same words"),
+            })
+        };
+        // Sent and got by one agent alone, so that none is another's twin.
+        talk.push(message(id("sent"), agent("a"), name("b"), Kind::Message));
+        talk.push(message(id("got"), name("b"), agent("a"), Kind::Message));
+        let folder = Address::Folder(format!("/{at}"));
+        talk.push(message(id("start"), agent("a"), folder, Kind::Start));
+        talk.push(message(id("prompt"), Address::User, who, Kind::Prompt));
+    }
+    let transcript = talk.transcript();
+    assert_eq!(transcript.messages.len(), MANY * 4);
+    let moment = transcript.moment(UnixMillis::from_secs(MANY as i64));
+    assert_eq!(moment.waits.len(), MANY * 2);
 }
 
 #[test]

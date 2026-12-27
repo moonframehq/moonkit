@@ -12,7 +12,7 @@ use {
     moonkit_time::UnixMillis,
     serde::Deserialize,
     serde_json::{Value, value::RawValue},
-    std::collections::HashMap,
+    std::collections::{HashMap, HashSet},
 };
 
 /// How a refused tool answers, in the person's place.
@@ -104,9 +104,10 @@ pub(crate) struct Log {
     /// Whether it was told with its folder, once it was told at all.
     introduced: Option<bool>,
     calls: HashMap<String, Call>,
-    /// The calls that started a sub-agent still at work in the background, by
-    /// the sub-agent's short id.
-    background: HashMap<String, String>,
+    /// The short ids of the sub-agents it started.
+    helpers: HashSet<String>,
+    /// The calls that started them.
+    started: HashSet<String>,
     /// Sessions it came out of, whose line has no time.
     came: Vec<Came>,
 }
@@ -313,8 +314,7 @@ impl Log {
         let me = page.myself();
         let call = tagged(note, "tool-use-id");
         let helper = tagged(note, "task-id").filter(|task| {
-            self.background.contains_key(*task)
-                || self.background.values().any(|id| Some(id.as_str()) == call)
+            self.helpers.contains(*task) || call.is_some_and(|call| self.started.contains(call))
         });
         let Some(helper) = helper else {
             let summary = tagged(note, "summary").unwrap_or_default();
@@ -434,7 +434,7 @@ impl Log {
 
     /// Who a message is sent to: a sub-agent by its short id, or a name.
     fn addressee(&self, me: &AgentId, to: &str) -> Address {
-        if self.background.contains_key(to) {
+        if self.helpers.contains(to) {
             return Address::Agent(self.helper_id(me, to));
         }
         Address::Name(to.to_owned())
@@ -495,7 +495,7 @@ impl Log {
             Call::Stop => {
                 let task = value(result)?;
                 let task = string(&task, "task_id");
-                if self.background.contains_key(task) {
+                if self.helpers.contains(task) {
                     let to = Address::Agent(self.helper_id(page.me, task));
                     page.say(me, to, Kind::Stop, Words::Silent);
                 }
@@ -536,7 +536,8 @@ impl Log {
                 agent,
             });
             // Its id may be written to later, done or not.
-            self.background.insert(short.to_owned(), call.to_owned());
+            self.helpers.insert(short.to_owned());
+            self.started.insert(call.to_owned());
         }
         let done = result["isAsync"] != true && string(&result, "status") != "async_launched";
         if !done {

@@ -1,12 +1,13 @@
 use {
-    crate::{Address, Agent, AgentId, Event, Kind, Message, MessageId, Party, Shared},
+    crate::{Address, Agent, AgentId, Event, Kind, Message, MessageId, Party, Shared, Words},
+    moonkit_time::UnixMillis,
     serde::{Deserialize, Serialize},
-    std::collections::{BTreeMap, HashMap, HashSet},
+    std::collections::{BTreeMap, HashMap, HashSet, VecDeque},
 };
 
 /// A chat's first prompt this soon after another started it is its brief, and
 /// words sent and got within it are the same words.
-const SOON: i64 = 2 * 60 * 1000;
+const SOON: u64 = 2 * 60 * 1000;
 
 /// All that was heard, in any order and from any number of logs.
 #[derive(Clone, Debug, Default)]
@@ -148,19 +149,20 @@ impl<'a> Known<'a> {
         let mut twice = HashSet::new();
         let named = |address: &Address| matches!(address, Address::Name(_));
         let between = |message: &&&'a Message<Address>| message.kind == Kind::Message;
+        let mut sent: HashMap<&Words, Sent<'a>> = HashMap::new();
+        for message in messages
+            .iter()
+            .filter(between)
+            .filter(|sent| named(&sent.to) && !named(&sent.from))
+        {
+            sent.entry(&message.words).or_default().push(message);
+        }
         for got in messages
             .iter()
             .filter(between)
-            .filter(|got| named(&got.from))
+            .filter(|got| named(&got.from) && !named(&got.to))
         {
-            let sent = messages.iter().filter(between).find(|sent| {
-                named(&sent.to)
-                    && sent.words == got.words
-                    && sent.from != got.to
-                    && (sent.at.0 - got.at.0).abs() <= SOON
-                    && !twice.contains(&sent.id)
-            });
-            let Some(sent) = sent else {
+            let Some(sent) = sent.get_mut(&got.words).and_then(|sent| sent.twin(got)) else {
                 continue;
             };
             twice.insert(&got.id);
@@ -179,39 +181,94 @@ impl<'a> Known<'a> {
         &mut self,
         messages: &[&'a Message<Address>],
     ) -> HashMap<&'a MessageId, &'a Message<Address>> {
+        let began = self.began();
+        let mut prompts: HashMap<&AgentId, &'a Message<Address>> = HashMap::new();
+        for message in messages.iter().filter(|said| said.kind == Kind::Prompt) {
+            if let Address::Agent(agent) = &message.to {
+                prompts.entry(agent).or_insert(message);
+            }
+        }
         let mut briefs = HashMap::new();
         for start in messages.iter().filter(|start| start.kind == Kind::Start) {
             if let Address::Folder(folder) = &start.to
-                && let Some(agent) = self.first_in(folder, start.at.0)
+                && let Some(agent) = began
+                    .get(folder.as_str())
+                    .and_then(|began| first_since(began, start.at))
             {
-                self.found.insert(start.to.clone(), agent);
+                self.found.insert(start.to.clone(), agent.clone());
             }
             let Some(agent) = self.agent(&start.to) else {
                 continue;
             };
-            let brief = messages.iter().find(|message| {
-                message.kind == Kind::Prompt
-                    && matches!(&message.to, Address::Agent(id) if *id == agent)
-            });
-            let Some(brief) = brief.filter(|brief| (brief.at.0 - start.at.0).abs() <= SOON) else {
+            let brief = prompts.get(&agent).copied();
+            let Some(brief) = brief.filter(|brief| brief.at.0.abs_diff(start.at.0) <= SOON) else {
                 continue;
             };
             if let Some(line) = brief.words.first_line() {
                 self.briefs.insert(line, agent);
             }
-            briefs.insert(&start.id, *brief);
+            briefs.insert(&start.id, brief);
         }
         briefs
     }
 
-    /// The first agent to begin in `folder` once it was made.
-    fn first_in(&self, folder: &str, made: i64) -> Option<AgentId> {
-        let agents = self.talk.agents.values();
-        agents
-            .filter(|agent| agent.parent.is_none() && agent.folder.as_deref() == Some(folder))
-            .filter_map(|agent| Some((agent.since?.0, &agent.id)))
-            .filter(|(since, _)| (made - SOON..=made + SOON).contains(since))
-            .min()
-            .map(|(_, id)| id.clone())
+    /// The chats that began in each folder, and when, the first first.
+    fn began(&self) -> HashMap<&'a str, Vec<(UnixMillis, &'a AgentId)>> {
+        let mut began: HashMap<&str, Vec<_>> = HashMap::new();
+        for agent in self.talk.agents.values() {
+            if let (None, Some(folder), Some(since)) = (&agent.parent, &agent.folder, agent.since) {
+                began.entry(folder).or_default().push((since, &agent.id));
+            }
+        }
+        for chats in began.values_mut() {
+            chats.sort_unstable();
+        }
+        began
+    }
+}
+
+/// The first of the chats in a folder to begin once it was made.
+fn first_since<'a>(began: &[(UnixMillis, &'a AgentId)], made: UnixMillis) -> Option<&'a AgentId> {
+    let earliest = made.0.saturating_sub_unsigned(SOON);
+    let first = began.partition_point(|(since, _)| since.0 < earliest);
+    let (since, agent) = began.get(first)?;
+    (since.0 <= made.0.saturating_add_unsigned(SOON)).then_some(*agent)
+}
+
+/// Messages of the same words sent to a name, in order of time. Each is looked
+/// at a fixed number of times, however many say the same.
+#[derive(Default)]
+struct Sent<'a> {
+    messages: Vec<&'a Message<Address>>,
+    /// For each run of messages from one sender, where the next run begins.
+    runs: VecDeque<usize>,
+    /// The first that is not too old for what was got last.
+    next: usize,
+}
+
+impl<'a> Sent<'a> {
+    fn push(&mut self, message: &'a Message<Address>) {
+        let last = self.messages.last();
+        if last.is_some_and(|last| last.from != message.from) {
+            self.runs.push_back(self.messages.len());
+        }
+        self.messages.push(message);
+    }
+
+    /// The first sent soon before or after `got` by another than who got it.
+    /// Ask in order of time.
+    fn twin(&mut self, got: &Message<Address>) -> Option<&'a Message<Address>> {
+        let earliest = got.at.0.saturating_sub_unsigned(SOON);
+        while self.messages.get(self.next)?.at.0 < earliest {
+            self.next += 1;
+            if self.runs.front() == Some(&self.next) {
+                self.runs.pop_front();
+            }
+        }
+        let mut sent = *self.messages.get(self.next)?;
+        if sent.from == got.to {
+            sent = *self.messages.get(*self.runs.front()?)?;
+        }
+        (sent.at.0 <= got.at.0.saturating_add_unsigned(SOON)).then_some(sent)
     }
 }

@@ -46,7 +46,7 @@ impl Replay {
         let within = times.filter(|at| (from..=to).contains(at));
         for at in within.chain([to.max(from)]) {
             let before = stops.last().map_or(from, |(_, before)| *before);
-            played += pace.time(before, at);
+            played = played.saturating_add(pace.time(before, at));
             stops.push((played, at));
         }
         Self { stops }
@@ -86,7 +86,7 @@ impl Replay {
 
 impl Pace {
     fn time(self, from: UnixMillis, to: UnixMillis) -> Duration {
-        let passed = (to.0 - from.0).max(0) as f64 / 1000. / self.speed;
+        let passed = to.0.saturating_sub(from.0).max(0) as f64 / 1000. / self.speed;
         let time = Duration::try_from_secs_f64(passed).unwrap_or(self.least);
         time.min(self.most.unwrap_or(Duration::MAX)).max(self.least)
     }
