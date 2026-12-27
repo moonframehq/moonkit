@@ -1,30 +1,13 @@
 use {
     crate::{Error, Result},
     chrono::{DateTime, Utc},
+    moonkit_time::UnixMillis,
     serde::{Deserialize, Serialize},
     std::{fmt, str::FromStr},
 };
 
-/// An instant, in milliseconds since the Unix epoch.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(transparent)]
-pub struct UnixMillis(pub i64);
-
-impl UnixMillis {
-    pub fn from_secs(seconds: i64) -> Self {
-        Self(seconds.saturating_mul(1000))
-    }
-
-    /// Whole seconds, rounded down.
-    pub fn as_secs(self) -> i64 {
-        self.0.div_euclid(1000)
-    }
-
-    pub(crate) fn utc(self) -> Option<DateTime<Utc>> {
-        DateTime::from_timestamp_millis(self.0)
-    }
+pub(crate) fn utc(at: UnixMillis) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp_millis(at.0)
 }
 
 /// An IANA time zone, such as `Europe/Paris`. The database is compiled in, so

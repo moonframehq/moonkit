@@ -23,6 +23,7 @@ async-trait         = { optional = true, workspace = true }
 chrono.workspace    = true
 chrono-tz.workspace = true
 cron                = { optional = true, workspace = true }
+moonkit-time.workspace = true
 serde.workspace     = true
 thiserror.workspace = true
 

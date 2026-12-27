@@ -1,0 +1,18 @@
+[package]
+description            = "What coding agents, their sub-agents and you say to each other, read out of the agents' own logs, with a clock to replay it"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonkit-agent-talk"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace       = true
+moonkit-time.workspace = true
+serde.workspace        = true
+serde_json             = { features = ["raw_value"], workspace = true }
