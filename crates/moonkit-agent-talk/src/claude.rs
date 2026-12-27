@@ -52,10 +52,20 @@ struct Said<'a> {
     stop_reason: Option<String>,
 }
 
+/// Who a turn of the user is from. Older lines do not say.
 #[derive(Deserialize)]
-struct Origin {
-    #[serde(default)]
-    kind: String,
+#[serde(rename_all = "kebab-case", tag = "kind")]
+enum Origin {
+    Human,
+    TaskNotification,
+    Peer(Peer),
+    #[serde(other)]
+    Other,
+}
+
+/// Another session, or a sub-agent of its own.
+#[derive(Deserialize)]
+struct Peer {
     name: Option<String>,
     body: Option<String>,
     /// The same in the log of who sent it.
@@ -147,7 +157,7 @@ impl Page<'_> {
     fn sent(&mut self, id: Option<&str>, from: Address, to: Address, words: Words) {
         let mut message = self.message(from, to, Kind::Message, words);
         if let Some(id) = id {
-            message.id = MessageId(format!("msg/{id}"));
+            message.id = MessageId::shared(id);
         }
         self.told.push(Event::Message(message));
     }
@@ -288,8 +298,8 @@ impl Log {
         if line.is_compact_summary {
             return Ok(());
         }
-        if let Some(origin) = line.origin.filter(|origin| origin.kind == "peer") {
-            return self.got(origin, page);
+        if let Some(Origin::Peer(peer)) = line.origin {
+            return self.got(peer, page);
         }
         if line.is_meta {
             return Ok(());
@@ -305,30 +315,43 @@ impl Log {
                 texts.push(text);
             }
         }
-        self.sent(&texts, page);
+        self.turn(line.origin, &texts, page)
+    }
+
+    /// What came to the agent as a turn of its user. It is told as the
+    /// person's only where it says so, or does not say whose it is.
+    fn turn(
+        &mut self,
+        origin: Option<Origin>,
+        texts: &[String],
+        page: &mut Page<'_>,
+    ) -> Result<(), NotUnderstood> {
+        let mut each = texts.iter();
+        let note = each.find(|text| text.trim_start().starts_with("<task-notification>"));
+        match (origin, note) {
+            (Some(Origin::Peer(peer)), _) => return self.got(peer, page),
+            (Some(Origin::Other), _) => return Err(NotUnderstood),
+            (Some(Origin::TaskNotification) | None, Some(note)) => self.notified(note, page),
+            (Some(Origin::TaskNotification), None) => {},
+            (Some(Origin::Human) | None, _) => self.sent(texts, page),
+        }
         Ok(())
     }
 
     /// A message from another session, or from a sub-agent of its own.
-    fn got(&self, origin: Origin, page: &mut Page<'_>) -> Result<(), NotUnderstood> {
-        let from = match (origin.task, origin.name) {
+    fn got(&self, peer: Peer, page: &mut Page<'_>) -> Result<(), NotUnderstood> {
+        let from = match (peer.task, peer.name) {
             (Some(task), _) => Address::Agent(self.helper_id(page.me, &task)),
             (None, Some(name)) => Address::Name(name),
             (None, None) => return Err(NotUnderstood),
         };
-        let words = Words::new(&origin.body.unwrap_or_default());
-        page.sent(origin.msg_id.as_deref(), from, page.myself(), words);
+        let words = Words::new(&peer.body.unwrap_or_default());
+        page.sent(peer.msg_id.as_deref(), from, page.myself(), words);
         Ok(())
     }
 
-    /// Words that came to the agent as a turn of its user.
+    /// Words the person sent the agent, or an app in their place.
     fn sent(&mut self, texts: &[String], page: &mut Page<'_>) {
-        if let Some(note) = texts
-            .iter()
-            .find(|text| text.trim_start().starts_with("<task-notification>"))
-        {
-            return self.notified(note, page);
-        }
         // What a sub-agent is asked is in the log of the one that asks.
         if self.helper {
             return;
@@ -645,9 +668,10 @@ impl Log {
         if attachment["type"] != "queued_command" {
             return Ok(());
         }
+        let origin: Option<Origin> = serde_json::from_value(attachment["origin"].take())?;
         // Said to be no words of the person's, and so passed over otherwise.
-        if attachment["origin"]["kind"] == "peer" {
-            return self.got(serde_json::from_value(attachment["origin"].take())?, page);
+        if let Some(Origin::Peer(peer)) = origin {
+            return self.got(peer, page);
         }
         if attachment["isMeta"] == true {
             return Ok(());
@@ -656,8 +680,7 @@ impl Log {
             id.clone_into(&mut page.id);
         }
         let text = text(&attachment["prompt"]);
-        self.sent(&[text], page);
-        Ok(())
+        self.turn(origin, &[text], page)
     }
 }
 

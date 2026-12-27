@@ -105,9 +105,20 @@ fn read(path: &Path, reader: &mut Reader, talk: &mut Talk) -> io::Result<usize> 
     Ok(bytes)
 }
 
-/// Where an app would hide secrets, or leave a message out.
+/// Where an app would leave a message out, or hide secrets with
+/// `Event::redact`.
 fn told(_: &Event) -> bool {
     true
+}
+
+/// `text` with nothing a terminal would obey, or that changes the order it is
+/// read in.
+fn harmless(text: &str) -> String {
+    let obeyed = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    text.replace(obeyed, "\u{fffd}")
 }
 
 fn millis(time: SystemTime) -> i64 {
@@ -178,7 +189,7 @@ fn messages(transcript: &Transcript) {
         } else {
             format!(" -> {}", name(&message.to))
         };
-        println!(
+        let line = format!(
             "{:02}:{:02} UTC  {:?}  {}{to}: {}",
             seconds / 3600,
             seconds % 3600 / 60,
@@ -186,5 +197,6 @@ fn messages(transcript: &Transcript) {
             name(&message.from),
             words.chars().take(110).collect::<String>(),
         );
+        println!("{}", harmless(&line));
     }
 }

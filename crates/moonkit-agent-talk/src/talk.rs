@@ -1,6 +1,7 @@
 use {
     crate::{
-        Address, Agent, AgentId, Event, Kind, Message, MessageId, Party,
+        Address, Agent, AgentId, Event, Kind, Message, MessageId, Party, Shared,
+        message::start,
         pairs::{Pairs, SOON},
     },
     moonkit_time::UnixMillis,
@@ -32,14 +33,18 @@ pub struct Transcript {
 impl Talk {
     /// Takes what a log or the app tells. A message heard before counts once,
     /// so a log may be read again. Heard from both who sent it and who got it,
-    /// it says who both are.
+    /// it says who both are. Only the start of long words and names is kept:
+    /// hide secrets in an event first, with [`Event::redact`].
     pub fn push(&mut self, event: Event) {
         match event {
-            Event::Agent(agent) => match self.agents.get_mut(&agent.id) {
-                Some(known) => known.learn(agent),
-                None => {
-                    self.agents.insert(agent.id.clone(), agent);
-                },
+            Event::Agent(mut agent) => {
+                agent.name = agent.name.map(|name| start(&name).0.to_owned());
+                match self.agents.get_mut(&agent.id) {
+                    Some(known) => known.learn(agent),
+                    None => {
+                        self.agents.insert(agent.id.clone(), agent);
+                    },
+                }
             },
             Event::Message(message) => match self.heard.entry(message.id.clone()) {
                 Entry::Occupied(at) => {
@@ -48,11 +53,16 @@ impl Talk {
                 },
                 Entry::Vacant(new) => {
                     new.insert(self.messages.len());
-                    self.messages.push(message);
+                    self.messages.push(Message {
+                        from: message.from.shortened(),
+                        to: message.to.shortened(),
+                        words: message.words.shortened(),
+                        ..message
+                    });
                 },
             },
             Event::Found { address, agent } => {
-                self.found.insert(address, agent);
+                self.found.insert(address.shortened(), agent);
             },
         }
     }
@@ -156,13 +166,16 @@ impl<'a> Known<'a> {
         match address {
             Address::User => Party::User,
             Address::Agent(id) => Party::Agent(id.clone()),
-            Address::Shared(shared) => Party::Shared(shared.clone()),
+            Address::Shared(shared) => Party::Shared(match shared {
+                Shared::Board(name) => Shared::Board(start(name).0.to_owned()),
+                Shared::Memory | Shared::Locks => shared.clone(),
+            }),
             Address::Call(id) => Party::Call(id.clone()),
             Address::Path { path: name, .. }
             | Address::Name(name)
             | Address::Folder(name)
             | Address::Pane(name)
-            | Address::Brief(name) => Party::Unknown(name.clone()),
+            | Address::Brief(name) => Party::Unknown(start(name).0.to_owned()),
         }
     }
 

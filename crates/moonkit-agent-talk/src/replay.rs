@@ -68,8 +68,8 @@ impl Replay {
             return from;
         };
         let part = part(played.as_secs_f64(), start.as_secs_f64(), end.as_secs_f64());
-        let passed = to.0.saturating_sub(from.0) as f64 * part;
-        UnixMillis(from.0.saturating_add(passed as i64))
+        let passed = to.0.abs_diff(from.0) as f64 * part;
+        UnixMillis(from.0.saturating_add_unsigned(passed as u64)).min(to)
     }
 
     /// How long it has played when it shows `at`.
@@ -81,7 +81,9 @@ impl Replay {
         let Some(&(end, to)) = self.stops.get(next) else {
             return self.length();
         };
-        start + (end - start).mul_f64(part(at.0 as f64, from.0 as f64, to.0 as f64))
+        let part = part(at.0 as f64, from.0 as f64, to.0 as f64);
+        let passed = Duration::try_from_secs_f64((end - start).as_secs_f64() * part);
+        start.saturating_add(passed.unwrap_or(end - start)).min(end)
     }
 }
 

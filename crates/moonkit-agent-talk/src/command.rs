@@ -86,8 +86,59 @@ impl Ran {
 }
 
 fn starts_chat(command: &str) -> bool {
-    command.contains(" chat new")
-        || (command.contains(" worktree create") && command.contains("--agent"))
+    runs_sheprd(command, " chat new")
+        || (command.contains("--agent") && runs_sheprd(command, " worktree create"))
+}
+
+/// Whether `command` runs Sheprd to do `what`, rather than naming it in a
+/// search or a note. Agents often keep its path in a variable.
+fn runs_sheprd(command: &str, what: &str) -> bool {
+    command.match_indices(what).any(|(at, _)| {
+        let before = &command[..at];
+        let (before, quoted) = match before.strip_suffix('"') {
+            Some(before) => (before, true),
+            None => (before, false),
+        };
+        let (ahead, program) = before.split_at(word(before));
+        let ahead = match quoted {
+            true => ahead.strip_suffix('"').unwrap_or(ahead),
+            false => ahead,
+        };
+        let sheprd = program == "sheprd" || program.ends_with("/sheprd");
+        (sheprd || program.starts_with('$')) && (starts(without_prefixes(ahead)) || scripted(ahead))
+    })
+}
+
+/// `ahead` of a command without what may stand between it and its start: `do`,
+/// `then`, and variables set for it alone.
+fn without_prefixes(ahead: &str) -> &str {
+    let mut rest = ahead.trim_end_matches([' ', '\t']);
+    loop {
+        // A value may be quoted, with spaces in it.
+        let quoted = ['"', '\''].into_iter().find_map(|quote| {
+            let inside = rest.strip_suffix(quote)?;
+            Some(&inside[..inside.rfind(quote)?])
+        });
+        let unquoted = quoted.unwrap_or(rest);
+        let (before, last) = unquoted.split_at(word(unquoted));
+        let sets = last.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+        });
+        if !sets && !matches!(last, "do" | "then") {
+            return rest;
+        }
+        rest = before.trim_end_matches([' ', '\t']);
+    }
+}
+
+/// Whether what follows `ahead` is the command a script of Codex runs, as in
+/// `exec_command({cmd:"...`.
+fn scripted(ahead: &str) -> bool {
+    let Some(ahead) = ahead.strip_suffix(['"', '\'', '`']) else {
+        return false;
+    };
+    let ahead = ahead.trim_end();
+    ahead.ends_with("cmd:") || ahead.ends_with("cmd\":")
 }
 
 /// The chats a `--json` answer says were started, wherever it is in the
@@ -185,14 +236,20 @@ fn typed(given: &str) -> Option<Act> {
 /// Whether a program after `before` begins a command, by its name or its whole
 /// path, rather than being named in the middle of some text.
 fn begins(before: &str) -> bool {
-    let word = before
-        .rfind(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | '"' | '\''))
-        .map_or(0, |at| at + 1);
-    let path = &before[word..];
-    if !path.is_empty() && !path.ends_with('/') {
-        return false;
-    }
-    let ahead = before[..word].trim_end_matches([' ', '\t']);
+    let (ahead, path) = before.split_at(word(before));
+    (path.is_empty() || path.ends_with('/')) && starts(ahead)
+}
+
+/// Where the last word of `text` begins.
+fn word(text: &str) -> usize {
+    let ends = |c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | '"' | '\'');
+    let end = text.char_indices().rfind(|(_, c)| ends(*c));
+    end.map_or(0, |(at, c)| at + c.len_utf8())
+}
+
+/// Whether a command starts after `ahead`.
+fn starts(ahead: &str) -> bool {
+    let ahead = ahead.trim_end_matches([' ', '\t']);
     ahead.is_empty() || ahead.ends_with(['\n', ';', '&', '|', '('])
 }
 

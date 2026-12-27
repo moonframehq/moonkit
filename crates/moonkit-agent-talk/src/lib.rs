@@ -4,7 +4,7 @@
 //! Everything here is a pure function of the lines it is given: no file, no
 //! thread, no clock and no UI. An app finds and watches the logs, gives each
 //! its own [`Reader`], and pushes the [`Event`]s it answers into one [`Talk`].
-//! It may change an event first, to hide a secret in its words, or push events
+//! It may hide secrets in an event first, with [`Event::redact`], or push events
 //! of its own for what no log says.
 //!
 //! [`Talk::transcript`] is then who there is and what was said, in order;
@@ -13,6 +13,11 @@
 //!
 //! The logs are private formats of other programs. A line that is not
 //! understood is passed over and counted ([`Reader::unread`]), never an error.
+//!
+//! Every text is as the log has it, and may be from a web page, a file or
+//! another computer. Treat it as such: it may hold control characters, which a
+//! terminal obeys, and what looks like markup. Who is said to speak is for
+//! showing, and no proof of who did.
 //!
 //! # Example
 //!

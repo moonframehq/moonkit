@@ -2,16 +2,38 @@ use {
     crate::{Agent, AgentId},
     moonkit_time::UnixMillis,
     serde::{Deserialize, Serialize},
+    std::borrow::Cow,
 };
 
-/// The most characters of a message that are kept.
+/// The most characters of a text that a [`Talk`](crate::Talk) keeps.
 const KEPT: usize = 280;
+
+/// The start of `text` that is kept, and whether there is more.
+pub(crate) fn start(text: &str) -> (&str, bool) {
+    match text.char_indices().nth(KEPT) {
+        Some((end, _)) => (text[..end].trim_end(), true),
+        None => (text, false),
+    }
+}
 
 /// Names one message, the same each time its log is read, so that one read
 /// twice counts once.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct MessageId(pub String);
+
+const SHARED: &str = "msg/";
+
+impl MessageId {
+    /// The id of a message between sessions that the logs of both give it.
+    pub(crate) fn shared(id: &str) -> Self {
+        Self(format!("{SHARED}{id}"))
+    }
+
+    pub(crate) fn is_shared(&self) -> bool {
+        self.0.starts_with(SHARED)
+    }
+}
 
 /// One thing said or done between two parties. A log names them by an
 /// [`Address`]; a [`Transcript`](crate::Transcript) says who that is.
@@ -175,17 +197,39 @@ pub enum Words {
 }
 
 impl Words {
-    /// The start of `text`, or [`Words::Silent`] when it is blank.
+    /// All of `text`, or [`Words::Silent`] when it is blank. A
+    /// [`Talk`](crate::Talk) keeps only the start of it.
     pub fn new(text: &str) -> Self {
         let text = text.trim();
         if text.is_empty() {
             return Self::Silent;
         }
-        let end = text.char_indices().nth(KEPT).map(|(at, _)| at);
         Self::Said(Excerpt {
-            text: text[..end.unwrap_or(text.len())].to_owned(),
-            cut: end.is_some(),
+            text: text.to_owned(),
+            cut: false,
         })
+    }
+
+    /// These words, as short as they are kept.
+    pub(crate) fn shortened(self) -> Self {
+        let Self::Said(excerpt) = self else {
+            return self;
+        };
+        let (text, cut) = start(&excerpt.text);
+        Self::Said(Excerpt {
+            text: text.to_owned(),
+            cut: cut || excerpt.cut,
+        })
+    }
+
+    fn redact(&mut self, hide: &mut impl for<'a> FnMut(&'a str) -> Cow<'a, str>) {
+        let Self::Said(excerpt) = self else {
+            return;
+        };
+        replace(&mut excerpt.text, hide);
+        if excerpt.text.trim().is_empty() {
+            *self = Self::Silent;
+        }
     }
 
     pub(crate) fn first_line(&self) -> Option<&str> {
@@ -196,7 +240,7 @@ impl Words {
     }
 }
 
-/// The start of what was said.
+/// What was said, or the start of it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Excerpt {
     pub text: String,
@@ -217,4 +261,74 @@ pub enum Event {
         address: Address,
         agent: AgentId,
     },
+}
+
+impl Event {
+    /// Puts each text in the event through `hide`, which answers it without
+    /// its secrets: the words, and the names, folders and first lines of
+    /// briefs that say who is meant. Ids are left as they are.
+    ///
+    /// Do this before the event is pushed, while its texts are whole: a
+    /// [`Talk`](crate::Talk) shortens them, and half a secret is hard to know.
+    /// Use the same `hide` for every log, since folders and briefs are
+    /// compared to find who a message is for.
+    ///
+    /// ```
+    /// use moonkit_agent_talk::{App, Reader};
+    ///
+    /// let mut reader = Reader::new(App::Claude);
+    /// for mut event in reader.line(b"{}") {
+    ///     event.redact(|text| text.replace("hunter2", "…").into());
+    /// }
+    /// ```
+    pub fn redact(&mut self, mut hide: impl for<'a> FnMut(&'a str) -> Cow<'a, str>) {
+        match self {
+            Self::Agent(agent) => {
+                for text in [&mut agent.name, &mut agent.folder].into_iter().flatten() {
+                    replace(text, &mut hide);
+                }
+            },
+            Self::Message(message) => {
+                for address in [&mut message.from, &mut message.to] {
+                    address.redact(&mut hide);
+                }
+                message.words.redact(&mut hide);
+            },
+            Self::Found { address, .. } => address.redact(&mut hide),
+        }
+    }
+}
+
+impl Address {
+    fn redact(&mut self, hide: &mut impl for<'a> FnMut(&'a str) -> Cow<'a, str>) {
+        match self {
+            Self::Path { path: text, .. }
+            | Self::Name(text)
+            | Self::Folder(text)
+            | Self::Pane(text)
+            | Self::Brief(text)
+            | Self::Shared(Shared::Board(text)) => replace(text, hide),
+            Self::User
+            | Self::Agent(_)
+            | Self::Call(_)
+            | Self::Shared(Shared::Memory | Shared::Locks) => {},
+        }
+    }
+
+    /// A brief is known by its first line as its prompt keeps it. The others
+    /// stay whole, so that no two become one.
+    pub(crate) fn shortened(self) -> Self {
+        let Self::Brief(line) = &self else {
+            return self;
+        };
+        Self::Brief(start(line.trim()).0.to_owned())
+    }
+}
+
+fn replace(text: &mut String, hide: &mut impl for<'a> FnMut(&'a str) -> Cow<'a, str>) {
+    let hidden = hide(text);
+    // Borrowed does not mean unchanged: it may be a part, or other words.
+    if hidden != text.as_str() {
+        *text = hidden.into_owned();
+    }
 }

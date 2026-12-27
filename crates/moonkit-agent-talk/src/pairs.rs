@@ -22,10 +22,14 @@ pub(crate) struct Pairs<'a> {
 impl<'a> Pairs<'a> {
     /// Pairs `messages`, which are in order of time. One that two agents may
     /// have sent is left alone: a wrong sender is worse than an unknown one.
+    /// So is one with an id both logs share, whose twin has the same.
     pub(crate) fn new(messages: &[&'a Message<Address>]) -> Self {
         let mut sent: HashMap<&Words, Sent<'a>> = HashMap::new();
         let mut got = Vec::new();
-        for message in messages.iter().filter(|said| said.kind == Kind::Message) {
+        for message in messages
+            .iter()
+            .filter(|said| said.kind == Kind::Message && !said.id.is_shared())
+        {
             match (&message.from, &message.to) {
                 (Address::Agent(from), Address::Name(_)) => {
                     let sent = sent.entry(&message.words).or_default();
