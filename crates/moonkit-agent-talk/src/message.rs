@@ -28,12 +28,16 @@ pub struct Message<P = Party> {
 /// Who a message is from or to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Party {
     /// The person.
     User,
     Agent(AgentId),
     /// A thing agents work on together.
     Shared(Shared),
+    /// A sub-agent whose own id is not known yet, by the call that asked for
+    /// it.
+    Call(String),
     /// Someone the logs name but do not hold, such as a chat on another
     /// computer: what it is called there.
     Unknown(String),
@@ -42,6 +46,7 @@ pub enum Party {
 /// How a log names a party.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Address {
     User,
     Agent(AgentId),
@@ -66,6 +71,7 @@ pub enum Address {
 /// A thing agents work on together.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Shared {
     /// A diagram board, by name.
     Board(String),
@@ -131,6 +137,7 @@ pub enum Access {
 /// What kinds are shown and hidden together by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Group {
     Talk,
     Control,
@@ -201,6 +208,7 @@ pub struct Excerpt {
 /// [`Talk`](crate::Talk).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Event {
     Agent(Agent),
     Message(Message<Address>),

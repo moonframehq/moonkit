@@ -2,6 +2,7 @@
 
 use {
     crate::{Access, Address, Kind, Shared, Words},
+    serde::Deserialize,
     serde_json::Value,
 };
 
@@ -14,22 +15,74 @@ pub(crate) struct Act {
 
 /// Whether `command` may be one of these, before it has answered.
 pub(crate) fn matters(command: &str) -> bool {
-    starts_chat(command) || typed(command).is_some() || shared(command).is_some()
+    starts_chat(command) || !runs(command).is_empty()
 }
 
 /// What `command` did, by what it answered: one that only names such a
 /// command, as in a note or a search, did not run it.
 pub(crate) fn acts(command: &str, answer: &str) -> Vec<Act> {
+    let mut acts = Vec::new();
     if starts_chat(command) {
-        let started = started(answer);
-        if !started.is_empty() {
-            return started;
+        acts = started(answer);
+    }
+    acts.extend(runs(command));
+    acts
+}
+
+/// What a command of Codex printed, without what Codex says of the run: its
+/// exit code, on a line before the output or beside it in JSON. `None` when it
+/// failed, or when each of the commands a script ran did.
+pub(crate) fn output(answer: &str) -> Option<String> {
+    let (about, printed) = answer.split_once("\nOutput:\n").unwrap_or((answer, answer));
+    let code = about.lines().find_map(|line| {
+        let code = line
+            .strip_prefix("Process exited with code ")
+            .or(line.strip_prefix("Exit code: "))?;
+        code.trim().parse::<i64>().ok()
+    });
+    if let Some(code) = code {
+        return (code == 0).then(|| printed.to_owned());
+    }
+    let ran: Vec<Ran> = answer
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    if ran.is_empty() {
+        return Some(answer.to_owned());
+    }
+    let done = ran.into_iter().filter(|ran| ran.code() == 0);
+    let printed: Vec<String> = done.map(|ran| ran.output).collect();
+    (!printed.is_empty()).then(|| printed.join("\n"))
+}
+
+/// One run, as Codex gives it in JSON: the code was once in `metadata`.
+#[derive(Deserialize)]
+struct Ran {
+    output: String,
+    #[serde(flatten)]
+    exit: Exit,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Exit {
+    Beside { exit_code: i64 },
+    Within { metadata: Code },
+}
+
+#[derive(Deserialize)]
+struct Code {
+    exit_code: i64,
+}
+
+impl Ran {
+    fn code(&self) -> i64 {
+        match &self.exit {
+            Exit::Beside { exit_code } => *exit_code,
+            Exit::Within { metadata } => metadata.exit_code,
         }
     }
-    typed(command)
-        .or_else(|| shared(command))
-        .into_iter()
-        .collect()
 }
 
 fn starts_chat(command: &str) -> bool {
@@ -60,10 +113,64 @@ fn started(answer: &str) -> Vec<Act> {
     acts
 }
 
-/// `herdr pane run PANE "text"`.
-fn typed(command: &str) -> Option<Act> {
-    let run = begins(command, "herdr pane run ")?;
-    let (pane, text) = run.trim_start().split_once(char::is_whitespace)?;
+/// The programs that reach another chat or a shared thing.
+#[derive(Clone, Copy)]
+enum Program {
+    /// `herdr pane run PANE "text"`.
+    Types,
+    Memory(Access),
+    Locks,
+}
+
+const PROGRAMS: [(&str, Program); 7] = [
+    ("herdr pane run ", Program::Types),
+    ("sheprd memory add ", Program::Memory(Access::Changed)),
+    ("sheprd memory forget ", Program::Memory(Access::Changed)),
+    ("sheprd memory search ", Program::Memory(Access::Read)),
+    ("sheprd memory get ", Program::Memory(Access::Read)),
+    ("sheprd lock claim ", Program::Locks),
+    ("sheprd lock release ", Program::Locks),
+];
+
+/// Each run of one of them in `command`, in order.
+fn runs(command: &str) -> Vec<Act> {
+    let mut named: Vec<(usize, usize, Program)> = Vec::new();
+    for (name, program) in PROGRAMS {
+        let places = command.match_indices(name);
+        named.extend(places.map(|(at, _)| (at, at + name.len(), program)));
+    }
+    named.sort_unstable_by_key(|(at, ..)| *at);
+
+    let (mut acts, mut read) = (Vec::new(), 0);
+    for (at, given, program) in named {
+        // One within what another was given is text.
+        if at < read || !begins(&command[..at]) {
+            continue;
+        }
+        let what = only(&command[given..]);
+        read = given + what.len();
+        acts.extend(program.act(what));
+    }
+    acts
+}
+
+impl Program {
+    fn act(self, given: &str) -> Option<Act> {
+        let (shared, access) = match self {
+            Self::Types => return typed(given),
+            Self::Memory(access) => (Shared::Memory, access),
+            Self::Locks => (Shared::Locks, Access::Changed),
+        };
+        Some(Act {
+            to: Address::Shared(shared),
+            kind: Kind::Shared(access),
+            words: Words::new(given),
+        })
+    }
+}
+
+fn typed(given: &str) -> Option<Act> {
+    let (pane, text) = given.trim_start().split_once(char::is_whitespace)?;
     let pane = pane.trim_matches(['"', '\'']);
     if pane.starts_with('-') {
         return None;
@@ -71,45 +178,22 @@ fn typed(command: &str) -> Option<Act> {
     Some(Act {
         to: Address::Pane(pane.to_owned()),
         kind: Kind::Typed,
-        words: Words::new(only(text).trim_matches(['"', '\''])),
+        words: Words::new(text.trim().trim_matches(['"', '\''])),
     })
 }
 
-fn shared(command: &str) -> Option<Act> {
-    const USES: [(&str, Shared, Access); 6] = [
-        ("sheprd memory add ", Shared::Memory, Access::Changed),
-        ("sheprd memory forget ", Shared::Memory, Access::Changed),
-        ("sheprd memory search ", Shared::Memory, Access::Read),
-        ("sheprd memory get ", Shared::Memory, Access::Read),
-        ("sheprd lock claim ", Shared::Locks, Access::Changed),
-        ("sheprd lock release ", Shared::Locks, Access::Changed),
-    ];
-    USES.into_iter().find_map(|(used, shared, access)| {
-        let what = begins(command, used)?;
-        Some(Act {
-            to: Address::Shared(shared),
-            kind: Kind::Shared(access),
-            words: Words::new(only(what)),
-        })
-    })
-}
-
-/// What follows `program` where it begins a command, by its name or its whole
+/// Whether a program after `before` begins a command, by its name or its whole
 /// path, rather than being named in the middle of some text.
-fn begins<'a>(command: &'a str, program: &str) -> Option<&'a str> {
-    command.match_indices(program).find_map(|(at, _)| {
-        let before = &command[..at];
-        let word = before
-            .rfind(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | '"' | '\''))
-            .map_or(0, |at| at + 1);
-        let path = &before[word..];
-        if !path.is_empty() && !path.ends_with('/') {
-            return None;
-        }
-        let ahead = before[..word].trim_end_matches([' ', '\t']);
-        let starts = ahead.is_empty() || ahead.ends_with(['\n', ';', '&', '|', '(']);
-        starts.then(|| &command[at + program.len()..])
-    })
+fn begins(before: &str) -> bool {
+    let word = before
+        .rfind(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | '"' | '\''))
+        .map_or(0, |at| at + 1);
+    let path = &before[word..];
+    if !path.is_empty() && !path.ends_with('/') {
+        return false;
+    }
+    let ahead = before[..word].trim_end_matches([' ', '\t']);
+    ahead.is_empty() || ahead.ends_with(['\n', ';', '&', '|', '('])
 }
 
 /// `text` up to the end of its command: the first line end, `;`, `|`, `&` or
@@ -126,8 +210,8 @@ fn only(text: &str) -> &str {
         } else if matches!(c, '"' | '\'') {
             quote = Some(c);
         } else if matches!(c, '\n' | ';' | '|' | '&' | ')') {
-            return text[..at].trim();
+            return &text[..at];
         }
     }
-    text.trim()
+    text
 }

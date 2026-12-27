@@ -38,6 +38,9 @@ pub(crate) struct Log {
     about: Option<About>,
     /// Calls that reach another chat, until they answer.
     calls: HashMap<String, String>,
+    /// Whether the lines are now ones a sub-agent was started with, copied
+    /// from its parent's log.
+    copied: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -46,6 +49,8 @@ struct About {
     /// The session whose sub-agents share its paths: its own for a root.
     tree: AgentId,
     helper: bool,
+    /// A sub-agent's path in that session.
+    path: Option<String>,
 }
 
 struct Page {
@@ -82,24 +87,33 @@ impl Page {
 }
 
 impl Log {
-    pub(crate) fn line(&mut self, bytes: &[u8]) -> Result<Vec<Event>, NotUnderstood> {
+    pub(crate) fn line(
+        &mut self,
+        bytes: &[u8],
+        told: &mut Vec<Event>,
+    ) -> Result<(), NotUnderstood> {
         let line: Line<'_> = serde_json::from_slice(bytes)?;
         let (Some(at), Some(payload)) = (line.timestamp.as_deref().and_then(time), line.payload)
         else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let Some(about) = &self.about else {
             if line.r#type != "session_meta" {
-                return Ok(Vec::new());
+                return Ok(());
             }
-            // Only the first is its own: a sub-agent's log goes on with its
-            // parent's.
-            let (about, told) = introduce(&serde_json::from_str(payload.get())?, at)?;
+            let (about, mut who) = introduce(&serde_json::from_str(payload.get())?, at)?;
             self.about = Some(about);
-            return Ok(told);
+            told.append(&mut who);
+            return Ok(());
         };
+        // Only the first is its own: a sub-agent's log goes on with its
+        // parent's.
+        if line.r#type == "session_meta" {
+            self.copied = about.helper;
+            return Ok(());
+        }
         if !matches!(line.r#type.as_str(), "response_item" | "event_msg") {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let head: Head = serde_json::from_str(payload.get())?;
         let mut page = Page {
@@ -108,6 +122,17 @@ impl Log {
             told: Vec::new(),
         };
         let whole = || serde_json::from_str::<Value>(payload.get());
+        if self.copied {
+            // Either is the first line that can only be its own.
+            self.copied = match head.r#type.as_deref() {
+                Some("thread_settings_applied") => whole()?["thread_id"] != about.me.0,
+                Some("agent_message") => whole()?["recipient"].as_str() != about.path.as_deref(),
+                _ => true,
+            };
+        }
+        if self.copied {
+            return Ok(());
+        }
         match (head.r#type.as_deref(), head.role.as_deref()) {
             (Some("agent_message"), _) if line.r#type == "response_item" => {
                 between(&whole()?, &mut page);
@@ -128,7 +153,8 @@ impl Log {
             },
             _ => {},
         }
-        Ok(page.told)
+        told.append(&mut page.told);
+        Ok(())
     }
 
     fn called(&mut self, call: &Value, page: &mut Page) {
@@ -171,7 +197,9 @@ impl Log {
         let Some(command) = self.calls.remove(id) else {
             return;
         };
-        let output = text(&answer["output"]);
+        let Some(output) = command::output(&text(&answer["output"])) else {
+            return;
+        };
         for act in command::acts(&command, &output) {
             page.say(id, page.myself(), act.to, act.kind, act.words);
         }
@@ -207,7 +235,13 @@ fn introduce(meta: &Value, at: UnixMillis) -> Result<(About, Vec<Event>), NotUnd
         });
     }
     let helper = !meta["source"]["subagent"].is_null();
-    Ok((About { me, tree, helper }, told))
+    let about = About {
+        me,
+        tree,
+        helper,
+        path: path.map(str::to_owned),
+    };
+    Ok((about, told))
 }
 
 /// A message from one agent to another, as the one it is for got it. It

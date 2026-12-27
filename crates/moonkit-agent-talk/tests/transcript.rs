@@ -229,3 +229,34 @@ fn a_transcript_with_no_messages_still_plays_to_its_end() {
     let replay = Replay::new(&Transcript::default(), end..=UnixMillis(0), Pace::default());
     assert_eq!(replay.time_at(replay.length()), end);
 }
+
+#[test]
+fn a_replay_of_all_time_does_not_overflow() {
+    let (first, last) = (UnixMillis(i64::MIN), UnixMillis(i64::MAX));
+    let talk = transcript([said(1, Address::User, agent("a"), Kind::Prompt)]);
+    let pace = Pace {
+        most: None,
+        ..Pace::default()
+    };
+    let replay = Replay::new(&talk, first..=last, pace);
+    assert_eq!(replay.time_at(Duration::ZERO), first);
+    assert_eq!(replay.time_at(replay.length()), last);
+    let _ = replay.time_at(replay.length() / 3);
+}
+
+/// Every message may be the twin of every other.
+#[test]
+fn the_same_words_from_many_senders_are_read_at_once() {
+    const MANY: usize = 50_000;
+    let mut talk = Talk::default();
+    for at in 0..MANY {
+        let sender = agent(&format!("a{}", at % 1000));
+        let mut sent = said(1, sender, name(&format!("n{at}")), Kind::Message);
+        if let Event::Message(sent) = &mut sent {
+            sent.id = MessageId(format!("sent {at}"));
+        }
+        talk.push(sent);
+        talk.push(got(at, 2, name("x"), agent(&format!("b{at}"))));
+    }
+    assert_eq!(talk.transcript().messages.len(), MANY * 2);
+}

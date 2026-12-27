@@ -1,15 +1,16 @@
 use {
     crate::Transcript,
     moonkit_time::UnixMillis,
-    std::{ops::RangeInclusive, time::Duration},
+    std::{num::NonZeroU32, ops::RangeInclusive, time::Duration},
 };
 
 /// How fast a [`Replay`] goes through the time between two messages.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pace {
     /// How many seconds pass in one of playing.
-    pub speed: f64,
-    /// The least time between two messages, so that each can be seen.
+    pub speed: NonZeroU32,
+    /// The least time between two messages, so that each can be seen. It
+    /// counts over `most`.
     pub least: Duration,
     /// The most time without one: quiet hours longer than this are folded.
     /// `None` plays them in full.
@@ -21,7 +22,7 @@ impl Default for Pace {
     /// every 1.2 seconds.
     fn default() -> Self {
         Self {
-            speed: 120.,
+            speed: NonZeroU32::new(120).unwrap_or(NonZeroU32::MIN),
             least: Duration::from_millis(400),
             most: Some(Duration::from_millis(1200)),
         }
@@ -29,7 +30,7 @@ impl Default for Pace {
 }
 
 /// Turns time spent playing into the time that is shown, and back.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Replay {
     /// Where each stretch begins, in playing time and in the time shown, and
     /// the end of the last. Both only go up. Never empty.
@@ -67,8 +68,8 @@ impl Replay {
             return from;
         };
         let part = part(played.as_secs_f64(), start.as_secs_f64(), end.as_secs_f64());
-        let passed = (to.0 - from.0) as f64 * part;
-        UnixMillis(from.0 + passed as i64)
+        let passed = to.0.saturating_sub(from.0) as f64 * part;
+        UnixMillis(from.0.saturating_add(passed as i64))
     }
 
     /// How long it has played when it shows `at`.
@@ -86,8 +87,8 @@ impl Replay {
 
 impl Pace {
     fn time(self, from: UnixMillis, to: UnixMillis) -> Duration {
-        let passed = to.0.saturating_sub(from.0).max(0) as f64 / 1000. / self.speed;
-        let time = Duration::try_from_secs_f64(passed).unwrap_or(self.least);
+        let passed = u64::try_from(to.0.saturating_sub(from.0)).unwrap_or(0);
+        let time = Duration::from_millis(passed) / self.speed.get();
         time.min(self.most.unwrap_or(Duration::MAX)).max(self.least)
     }
 }

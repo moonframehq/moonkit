@@ -128,3 +128,82 @@ fn a_question_is_read_in_both_its_forms() {
     let words: Vec<Words> = words.collect();
     assert_eq!(words, [Words::new("Ship it?"), Words::new("Which one?")]);
 }
+
+#[test]
+fn what_a_sub_agent_was_started_with_is_not_its_own() {
+    let asks = |id: &str| {
+        let arguments = json!({ "questions": [{ "question": "Which?" }] }).to_string();
+        (
+            "response_item",
+            json!({ "type": "function_call", "call_id": id,
+            "name": "request_user_input", "arguments": arguments }),
+        )
+    };
+    let settings = |id: &str| {
+        (
+            "event_msg",
+            json!({ "type": "thread_settings_applied", "thread_id": id }),
+        )
+    };
+    let copied = [
+        helper(),
+        root(),
+        settings("r"),
+        between("m1", "FINAL_ANSWER", "/root/other", "/root", "x"),
+        asks("1"),
+    ];
+    let own = [
+        settings("h"),
+        between("m2", "NEW_TASK", "/root", "/root/docs", ""),
+    ];
+    for own in own {
+        let mut talk = Talk::default();
+        let task = own.0 == "response_item";
+        read(&mut talk, &[&copied[..], &[own, asks("2")]].concat());
+        let kinds = kinds(&talk.transcript());
+        let expected = [Kind::Task, Kind::Question];
+        assert_eq!(kinds, expected[usize::from(!task)..]);
+    }
+}
+
+#[test]
+fn a_command_that_failed_did_nothing() {
+    let json = |code: i32| format!("{{\"chunk_id\":\"1\",\"exit_code\":{code},\"output\":\"x\"}}");
+    let outputs = [
+        ("Process exited with code 1\nOutput:\nbusy".to_owned(), 0),
+        ("Process exited with code 0\nOutput:\nyours".to_owned(), 1),
+        (
+            "Exit code: 2\nWall time: 1 seconds\nOutput:\n".to_owned(),
+            0,
+        ),
+        // What it printed is not what Codex says of it.
+        (
+            "Process exited with code 0\nOutput:\nExit code: 1".to_owned(),
+            1,
+        ),
+        (json(1), 0),
+        (json(0), 1),
+        (
+            json!({ "output": "x", "metadata": { "exit_code": 1 } }).to_string(),
+            0,
+        ),
+        ("locked".to_owned(), 1),
+    ];
+    for (output, acts) in outputs {
+        let mut talk = Talk::default();
+        let arguments = json!({ "cmd": "sheprd lock claim a.rs" }).to_string();
+        read(&mut talk, &[
+            root(),
+            (
+                "response_item",
+                json!({ "type": "function_call", "call_id": "c",
+                "name": "exec_command", "arguments": arguments }),
+            ),
+            (
+                "response_item",
+                json!({ "type": "function_call_output", "call_id": "c", "output": output }),
+            ),
+        ]);
+        assert_eq!(talk.transcript().messages.len(), acts, "{output}");
+    }
+}

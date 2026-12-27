@@ -7,7 +7,7 @@ use {
         Words,
         command::{self, Act},
         reader::NotUnderstood,
-        words::{reports, tagged, typed},
+        words::{asked, only_local, reports, tagged, typed},
     },
     moonkit_time::UnixMillis,
     serde::Deserialize,
@@ -58,6 +58,11 @@ struct Origin {
     kind: String,
     name: Option<String>,
     body: Option<String>,
+    /// The same in the log of who sent it.
+    msg_id: Option<String>,
+    /// The sub-agent it is from, where it is one of the agent's own.
+    #[serde(rename = "senderTaskId")]
+    task: Option<String>,
 }
 
 /// A session this one came out of.
@@ -91,6 +96,15 @@ enum Call {
     Plan,
     Stop,
     Command(String),
+    Message {
+        to: String,
+        words: Words,
+    },
+    Board {
+        tool: String,
+        board: String,
+        access: Access,
+    },
     /// One of no news, kept by name in case the person refuses it.
     Other(String),
 }
@@ -110,6 +124,8 @@ pub(crate) struct Log {
     started: HashSet<String>,
     /// Sessions it came out of, whose line has no time.
     came: Vec<Came>,
+    /// A slash command, until the agent answers it. Many never reach it.
+    command: Option<Message<Address>>,
 }
 
 /// One line's place in time, and what it tells.
@@ -123,14 +139,28 @@ struct Page<'a> {
 
 impl Page<'_> {
     fn say(&mut self, from: Address, to: Address, kind: Kind, words: Words) {
-        self.told.push(Event::Message(Message {
+        let message = self.message(from, to, kind, words);
+        self.told.push(Event::Message(message));
+    }
+
+    /// A message between sessions, by the id both their logs give it.
+    fn sent(&mut self, id: Option<&str>, from: Address, to: Address, words: Words) {
+        let mut message = self.message(from, to, Kind::Message, words);
+        if let Some(id) = id {
+            message.id = MessageId(format!("msg/{id}"));
+        }
+        self.told.push(Event::Message(message));
+    }
+
+    fn message(&self, from: Address, to: Address, kind: Kind, words: Words) -> Message<Address> {
+        Message {
             id: MessageId(format!("{}/{}", self.id, self.told.len())),
             at: self.at,
             from,
             to,
             kind,
             words,
-        }));
+        }
     }
 
     fn myself(&self) -> Address {
@@ -143,18 +173,24 @@ impl Page<'_> {
 }
 
 impl Log {
-    pub(crate) fn line(&mut self, bytes: &[u8]) -> Result<Vec<Event>, NotUnderstood> {
+    /// Adds what the line tells to `told`: what it told before the part that
+    /// was not understood stays.
+    pub(crate) fn line(
+        &mut self,
+        bytes: &[u8],
+        told: &mut Vec<Event>,
+    ) -> Result<(), NotUnderstood> {
         // Copies of what was sent to the model: the longest lines, and no news.
         if bytes.starts_with(br#"{"type":"api-request"#) {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let line: Line<'_> = serde_json::from_slice(bytes)?;
-        let mut told = self.about(&line);
+        told.extend(self.about(&line));
         let Some(me) = self.me.clone() else {
-            return Ok(told);
+            return Ok(());
         };
         let Some(at) = line.timestamp.as_deref().and_then(time) else {
-            return Ok(told);
+            return Ok(());
         };
         // The first lines may come before the one that says the folder.
         if self
@@ -178,14 +214,17 @@ impl Log {
                 .unwrap_or_else(|| format!("{me}@{}", at.0)),
             told: Vec::new(),
         };
-        match line.r#type.as_deref() {
-            Some("user") => self.user(line, &mut page)?,
-            Some("assistant") => self.assistant(line, &mut page)?,
-            Some("attachment") => self.attachment(&line, &mut page)?,
-            _ => {},
-        }
+        let read = match line.r#type.as_deref() {
+            Some("user") => self.user(line, &mut page),
+            Some("assistant") => {
+                told.extend(self.command.take().map(Event::Message));
+                self.assistant(line, &mut page)
+            },
+            Some("attachment") => self.attachment(&line, &mut page),
+            _ => Ok(()),
+        };
         told.append(&mut page.told);
-        Ok(told)
+        read
     }
 
     /// Whose log it is, and what it is called.
@@ -249,15 +288,8 @@ impl Log {
         if line.is_compact_summary {
             return Ok(());
         }
-        let origin = line.origin.as_ref().map(|origin| origin.kind.as_str());
-        if origin == Some("peer") {
-            let (name, body) = line
-                .origin
-                .and_then(|origin| Some((origin.name?, origin.body.unwrap_or_default())))
-                .ok_or(NotUnderstood)?;
-            let me = page.myself();
-            page.say(Address::Name(name), me, Kind::Message, Words::new(&body));
-            return Ok(());
+        if let Some(origin) = line.origin.filter(|origin| origin.kind == "peer") {
+            return self.got(origin, page);
         }
         if line.is_meta {
             return Ok(());
@@ -277,6 +309,18 @@ impl Log {
         Ok(())
     }
 
+    /// A message from another session, or from a sub-agent of its own.
+    fn got(&self, origin: Origin, page: &mut Page<'_>) -> Result<(), NotUnderstood> {
+        let from = match (origin.task, origin.name) {
+            (Some(task), _) => Address::Agent(self.helper_id(page.me, &task)),
+            (None, Some(name)) => Address::Name(name),
+            (None, None) => return Err(NotUnderstood),
+        };
+        let words = Words::new(&origin.body.unwrap_or_default());
+        page.sent(origin.msg_id.as_deref(), from, page.myself(), words);
+        Ok(())
+    }
+
     /// Words that came to the agent as a turn of its user.
     fn sent(&mut self, texts: &[String], page: &mut Page<'_>) {
         if let Some(note) = texts
@@ -289,6 +333,9 @@ impl Log {
         if self.helper {
             return;
         }
+        if texts.iter().any(|text| only_local(text)) {
+            self.command = None;
+        }
         let words: Vec<&str> = texts.iter().map(|text| typed(text)).collect();
         let words = words.join("\n");
         let words = words.trim();
@@ -296,7 +343,16 @@ impl Log {
             return;
         }
         let me = page.myself();
+        // One that was not answered by now did not reach the agent, unless it
+        // is what was stopped.
+        let command = self.command.take();
+        if let Some(asked) = asked(words) {
+            let words = Words::new(&asked);
+            self.command = Some(page.message(Address::User, me, Kind::Prompt, words));
+            return;
+        }
         if words.starts_with(INTERRUPTED) {
+            page.told.extend(command.map(Event::Message));
             return page.say(Address::User, me, Kind::Stop, Words::Silent);
         }
         let reports = reports(words);
@@ -373,10 +429,14 @@ impl Log {
         page: &mut Page<'_>,
     ) -> Result<(), NotUnderstood> {
         let me = page.myself();
-        let board = |access| {
+        let board = |tool, access| {
             let input: Value = serde_json::from_str(input.get())?;
-            let board = Shared::Board(string(&input, "board").to_owned());
-            Ok::<_, NotUnderstood>((Address::Shared(board), Kind::Shared(access)))
+            let board = string(&input, "board").to_owned();
+            Ok::<_, NotUnderstood>(Call::Board {
+                tool,
+                board,
+                access,
+            })
         };
         let call = match name.as_str() {
             "Agent" | "Task" => {
@@ -387,12 +447,12 @@ impl Log {
             },
             "SendMessage" => {
                 let input: Value = serde_json::from_str(input.get())?;
-                let to = self.addressee(page.me, string(&input, "to"));
                 let words = [string(&input, "message"), string(&input, "content")];
                 let words = words.into_iter().find(|words| !words.is_empty());
-                let words = Words::new(words.unwrap_or(string(&input, "summary")));
-                page.say(me, to, Kind::Message, words);
-                Call::Other(name)
+                Call::Message {
+                    to: string(&input, "to").to_owned(),
+                    words: Words::new(words.unwrap_or(string(&input, "summary"))),
+                }
             },
             "AskUserQuestion" => {
                 let input: Value = serde_json::from_str(input.get())?;
@@ -416,16 +476,8 @@ impl Log {
                     Call::Other(name)
                 }
             },
-            _ if name.ends_with("__board_change") => {
-                let (to, kind) = board(Access::Changed)?;
-                page.say(me, to, kind, Words::Silent);
-                Call::Other(name)
-            },
-            _ if name.ends_with("__board_read") => {
-                let (to, kind) = board(Access::Read)?;
-                page.say(me, to, kind, Words::Silent);
-                Call::Other(name)
-            },
+            _ if name.ends_with("__board_change") => board(name, Access::Changed)?,
+            _ if name.ends_with("__board_read") => board(name, Access::Read)?,
             _ => Call::Other(name),
         };
         self.calls.insert(id, call);
@@ -466,16 +518,24 @@ impl Log {
                 page.say(Address::User, me, kind, Words::Silent);
             },
             _ if refused => {
+                let helper = matches!(call, Call::Agent(_));
                 let tool = match call {
                     Call::Agent(_) => "Agent".to_owned(),
                     Call::Question => "AskUserQuestion".to_owned(),
                     Call::Stop => "TaskStop".to_owned(),
                     Call::Command(command) => command,
+                    Call::Message { .. } => "SendMessage".to_owned(),
+                    Call::Board { tool, .. } => tool,
                     Call::Other(name) => name,
                     Call::Plan => return Ok(()),
                 };
                 let kind = Kind::Permission(Approval::Refused);
                 page.say(Address::User, me, kind, Words::new(&tool));
+                // It was asked and will not answer.
+                if helper {
+                    let to = Address::Call(id.clone());
+                    page.say(Address::User, to, Kind::Stop, Words::Silent);
+                }
             },
             Call::Agent(_) if failed => {
                 let from = Address::Call(id.clone());
@@ -500,7 +560,28 @@ impl Log {
                     page.say(me, to, Kind::Stop, Words::Silent);
                 }
             },
-            Call::Command(_) if failed => {},
+            Call::Command(_) | Call::Message { .. } | Call::Board { .. } if failed => {},
+            Call::Message { to, words } => {
+                let mut result = value(result)?;
+                if !result.is_object() {
+                    result = serde_json::from_str(&text(part)?).unwrap_or_default();
+                }
+                if result["success"] == false {
+                    return Ok(());
+                }
+                // It says which sub-agent, where it was called by a name.
+                let helper = string(&result["pin"], "id");
+                let to = match self.helpers.contains(helper) {
+                    true => helper,
+                    false => &to,
+                };
+                let to = self.addressee(page.me, to);
+                page.sent(result["msg_id"].as_str(), me, to, words);
+            },
+            Call::Board { board, access, .. } => {
+                let to = Address::Shared(Shared::Board(board));
+                page.say(me, to, Kind::Shared(access), Words::Silent);
+            },
             Call::Command(command) => {
                 for act in command::acts(&command, &text(part)?) {
                     page.act(act);
@@ -560,8 +641,15 @@ impl Log {
         else {
             return Ok(());
         };
-        let attachment: Value = serde_json::from_str(attachment.get())?;
-        if attachment["type"] != "queued_command" || attachment["isMeta"] == true {
+        let mut attachment: Value = serde_json::from_str(attachment.get())?;
+        if attachment["type"] != "queued_command" {
+            return Ok(());
+        }
+        // Said to be no words of the person's, and so passed over otherwise.
+        if attachment["origin"]["kind"] == "peer" {
+            return self.got(serde_json::from_value(attachment["origin"].take())?, page);
+        }
+        if attachment["isMeta"] == true {
             return Ok(());
         }
         if let Some(id) = attachment["source_uuid"].as_str() {

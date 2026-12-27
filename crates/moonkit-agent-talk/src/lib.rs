@@ -37,6 +37,7 @@ mod codex;
 mod command;
 mod message;
 mod moment;
+mod pairs;
 mod reader;
 mod replay;
 mod talk;

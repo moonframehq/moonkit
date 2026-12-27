@@ -1,7 +1,7 @@
 //! What a person typed, out of all that their agent was sent.
 
 /// What apps put around a person's words, each as `<tag ...>...</tag>`.
-const NOTES: [&str; 11] = [
+const NOTES: [&str; 12] = [
     "sheprd",
     "system-reminder",
     "app-context",
@@ -12,6 +12,7 @@ const NOTES: [&str; 11] = [
     "user_instructions",
     "local-command-caveat",
     "local-command-stdout",
+    "local-command-stderr",
     "command-message",
 ];
 
@@ -40,6 +41,22 @@ fn without_note(text: &str) -> Option<&str> {
     // One that never ends is a note to its end.
     let after = text.find(&end).map_or(text.len(), |at| at + end.len());
     Some(&text[after..])
+}
+
+/// The slash command `typed` is, as the person wrote it: Claude Code logs its
+/// name and its arguments apart.
+pub(crate) fn asked(typed: &str) -> Option<String> {
+    if !typed.starts_with("<command-name>") {
+        return None;
+    }
+    let name = tagged(typed, "command-name")?;
+    let given = tagged(typed, "command-args").unwrap_or_default();
+    Some(format!("{name} {given}").trim_end().to_owned())
+}
+
+/// Whether `text` is what a slash command printed without asking the agent.
+pub(crate) fn only_local(text: &str) -> bool {
+    text.trim_start().starts_with("<local-command-std")
 }
 
 /// What is between `<tag>` and `</tag>`.

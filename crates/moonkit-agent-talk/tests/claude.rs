@@ -196,7 +196,7 @@ fn a_failed_sub_agent_is_a_failure() {
         fails("t1", "Out of tokens"),
     ]);
     assert_eq!(kinds(&talk), [Kind::Task, Kind::Failure]);
-    assert_eq!(talk.messages[0].to, Party::Unknown("sub-agent".to_owned()));
+    assert_eq!(talk.messages[0].to, Party::Call("t1".to_owned()));
 }
 
 #[test]
@@ -267,6 +267,7 @@ fn what_agents_share_is_a_party_of_its_own() {
         calls("a", "Bash", json!({ "command": command })),
         answers("a", "Remembered", json!({})),
         calls("b", "mcp__boards__board_read", json!({ "board": "plan" })),
+        answers("b", "[]", json!({})),
     ]);
     assert_eq!(kinds(&talk), [
         Kind::Shared(Access::Changed),
@@ -285,11 +286,14 @@ fn two_sessions_that_write_to_each_other_by_name_are_found_and_told_once() {
     let mut talk = Talk::default();
     read(
         &mut talk,
-        &log("s1", 0, &[calls(
-            "m",
-            "SendMessage",
-            json!({ "to": "wiki", "message": "Merge first" }),
-        )]),
+        &log("s1", 0, &[
+            calls(
+                "m",
+                "SendMessage",
+                json!({ "to": "wiki", "message": "Merge first" }),
+            ),
+            answers("m", "Sent", json!({ "success": true })),
+        ]),
     );
     let mut got = typed("<cross-session-message>Merge first</cross-session-message>");
     got["isMeta"] = json!(true);

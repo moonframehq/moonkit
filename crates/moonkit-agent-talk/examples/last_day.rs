@@ -126,7 +126,7 @@ fn counts(transcript: &Transcript) {
         unknown += usize::from(
             [&message.from, &message.to]
                 .iter()
-                .any(|party| matches!(party, Party::Unknown(_))),
+                .any(|party| matches!(party, Party::Unknown(_) | Party::Call(_))),
         );
     }
     for ((group, kind), (count, sealed)) in &kinds {
@@ -162,7 +162,9 @@ fn messages(transcript: &Transcript) {
         Party::Shared(Shared::Board(name)) => format!("board {name}"),
         Party::Shared(Shared::Memory) => "memory".to_owned(),
         Party::Shared(Shared::Locks) => "locks".to_owned(),
+        Party::Call(_) => "sub-agent?".to_owned(),
         Party::Unknown(name) => format!("{name}?"),
+        other @ (Party::Shared(_) | _) => format!("{other:?}"),
     };
     for message in &transcript.messages {
         let words = match &message.words {

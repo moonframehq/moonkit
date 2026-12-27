@@ -1,21 +1,23 @@
 use {
-    crate::{Address, Agent, AgentId, Event, Kind, Message, MessageId, Party, Shared, Words},
+    crate::{
+        Address, Agent, AgentId, Event, Kind, Message, MessageId, Party,
+        pairs::{Pairs, SOON},
+    },
     moonkit_time::UnixMillis,
     serde::{Deserialize, Serialize},
-    std::collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    std::collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
 };
-
-/// A chat's first prompt this soon after another started it is its brief, and
-/// words sent and got within it are the same words.
-const SOON: u64 = 2 * 60 * 1000;
 
 /// All that was heard, in any order and from any number of logs.
 #[derive(Clone, Debug, Default)]
 pub struct Talk {
     agents: BTreeMap<AgentId, Agent>,
     messages: Vec<Message<Address>>,
-    heard: HashSet<MessageId>,
+    /// Where each message is in `messages`.
+    heard: HashMap<MessageId, usize>,
     found: HashMap<Address, AgentId>,
+    /// Whose a name was and when, by messages both sides logged.
+    names: BTreeSet<(String, UnixMillis, AgentId)>,
 }
 
 /// Who there is and what was said, each message in order of time and between
@@ -28,8 +30,9 @@ pub struct Transcript {
 }
 
 impl Talk {
-    /// Takes what a log or the app tells. A message heard before is dropped,
-    /// so a log may be read again.
+    /// Takes what a log or the app tells. A message heard before counts once,
+    /// so a log may be read again. Heard from both who sent it and who got it,
+    /// it says who both are.
     pub fn push(&mut self, event: Event) {
         match event {
             Event::Agent(agent) => match self.agents.get_mut(&agent.id) {
@@ -38,14 +41,37 @@ impl Talk {
                     self.agents.insert(agent.id.clone(), agent);
                 },
             },
-            Event::Message(message) => {
-                if self.heard.insert(message.id.clone()) {
+            Event::Message(message) => match self.heard.entry(message.id.clone()) {
+                Entry::Occupied(at) => {
+                    let at = *at.get();
+                    self.meet(at, message);
+                },
+                Entry::Vacant(new) => {
+                    new.insert(self.messages.len());
                     self.messages.push(message);
-                }
+                },
             },
             Event::Found { address, agent } => {
                 self.found.insert(address, agent);
             },
+        }
+    }
+
+    /// Adds what `other`, the same message out of another log, says of who the
+    /// one at `at` is between.
+    fn meet(&mut self, at: usize, other: Message<Address>) {
+        let Some(known) = self.messages.get_mut(at) else {
+            return;
+        };
+        known.at = known.at.min(other.at);
+        for (known_as, other) in [(&mut known.from, other.from), (&mut known.to, other.to)] {
+            let (name, agent) = match (&*known_as, other) {
+                (Address::Name(name), Address::Agent(agent)) => (name.clone(), agent),
+                (Address::Agent(agent), Address::Name(name)) => (name, agent.clone()),
+                _ => continue,
+            };
+            self.names.insert((name, known.at, agent.clone()));
+            *known_as = Address::Agent(agent);
         }
     }
 
@@ -58,10 +84,11 @@ impl Talk {
         let mut known = Known {
             talk: self,
             found: HashMap::new(),
-            briefs: HashMap::new(),
         };
-        let mut twice = known.names(&messages);
+        let pairs = Pairs::new(&messages);
+        known.names(&pairs);
         let briefs = known.started(&messages);
+        let mut twice = pairs.twice;
         // A brief is told with the start it belongs to.
         twice.extend(briefs.values().map(|brief| &brief.id));
         let messages = messages
@@ -70,8 +97,11 @@ impl Talk {
             .map(|message| Message {
                 id: message.id.clone(),
                 at: message.at,
-                from: known.party(&message.from),
-                to: known.party(&message.to),
+                from: known.party(&message.from, message.at),
+                to: match pairs.got_by.get(&message.id) {
+                    Some(agent) => Party::Agent(AgentId::clone(agent)),
+                    None => known.party(&message.to, message.at),
+                },
                 kind: message.kind,
                 words: briefs
                     .get(&message.id)
@@ -99,41 +129,35 @@ impl Extend<Event> for Talk {
 /// Who the addresses are, some of it worked out from the messages.
 struct Known<'a> {
     talk: &'a Talk,
-    found: HashMap<Address, AgentId>,
-    briefs: HashMap<&'a str, AgentId>,
+    /// Whose each address was and since when, in order of time: a name, a
+    /// folder or a brief may be used again by another chat.
+    found: HashMap<Address, Vec<(UnixMillis, AgentId)>>,
 }
 
 impl<'a> Known<'a> {
-    fn agent(&self, address: &Address) -> Option<AgentId> {
+    /// Whose `address` was at `at`, or was first after it.
+    fn agent(&self, address: &Address, at: UnixMillis) -> Option<AgentId> {
         if let Address::Agent(id) = address {
             return Some(id.clone());
         }
-        let found = self.talk.found.get(address);
-        if let Some(id) = found.or_else(|| self.found.get(address)) {
+        if let Some(id) = self.talk.found.get(address) {
             return Some(id.clone());
         }
-        match address {
-            Address::Brief(line) => self.briefs.get(line.as_str()).cloned(),
-            Address::User
-            | Address::Agent(_)
-            | Address::Call(_)
-            | Address::Path { .. }
-            | Address::Name(_)
-            | Address::Folder(_)
-            | Address::Pane(_)
-            | Address::Shared(_) => None,
-        }
+        let found = self.found.get(address)?;
+        let next = found.partition_point(|(since, _)| *since <= at);
+        let (_, id) = found.get(next.saturating_sub(1))?;
+        Some(id.clone())
     }
 
-    fn party(&self, address: &Address) -> Party {
-        if let Some(id) = self.agent(address) {
+    fn party(&self, address: &Address, at: UnixMillis) -> Party {
+        if let Some(id) = self.agent(address, at) {
             return Party::Agent(id);
         }
         match address {
             Address::User => Party::User,
             Address::Agent(id) => Party::Agent(id.clone()),
-            Address::Shared(shared) => Party::Shared(Shared::clone(shared)),
-            Address::Call(_) => Party::Unknown("sub-agent".to_owned()),
+            Address::Shared(shared) => Party::Shared(shared.clone()),
+            Address::Call(id) => Party::Call(id.clone()),
             Address::Path { path: name, .. }
             | Address::Name(name)
             | Address::Folder(name)
@@ -142,37 +166,22 @@ impl<'a> Known<'a> {
         }
     }
 
-    /// Two sessions on one computer each log a message between them, and each
-    /// calls the other by a name. The two together say who both are. Returns
-    /// the second of each, which is not another message.
-    fn names(&mut self, messages: &[&'a Message<Address>]) -> HashSet<&'a MessageId> {
-        let mut twice = HashSet::new();
-        let named = |address: &Address| matches!(address, Address::Name(_));
-        let between = |message: &&&'a Message<Address>| message.kind == Kind::Message;
-        let mut sent: HashMap<&Words, Sent<'a>> = HashMap::new();
-        for message in messages
-            .iter()
-            .filter(between)
-            .filter(|sent| named(&sent.to) && !named(&sent.from))
-        {
-            sent.entry(&message.words).or_default().push(message);
+    fn learn(&mut self, address: Address, at: UnixMillis, agent: &AgentId) {
+        let found = self.found.entry(address).or_default();
+        found.push((at, agent.clone()));
+    }
+
+    /// Learns whose the names are that sessions call each other by.
+    fn names(&mut self, pairs: &Pairs<'_>) {
+        for (name, at, agent) in &self.talk.names {
+            self.learn(Address::Name(name.clone()), *at, agent);
         }
-        for got in messages
-            .iter()
-            .filter(between)
-            .filter(|got| named(&got.from) && !named(&got.to))
-        {
-            let Some(sent) = sent.get_mut(&got.words).and_then(|sent| sent.twin(got)) else {
-                continue;
-            };
-            twice.insert(&got.id);
-            for (name, agent) in [(&got.from, &sent.from), (&sent.to, &got.to)] {
-                if let Address::Agent(agent) = agent {
-                    self.found.insert(name.clone(), agent.clone());
-                }
-            }
+        for (name, message, agent) in &pairs.names {
+            self.learn(Address::clone(name), message.at, agent);
         }
-        twice
+        for found in self.found.values_mut() {
+            found.sort_unstable();
+        }
     }
 
     /// Finds the chats that others started, by the folder made for each, and
@@ -195,9 +204,9 @@ impl<'a> Known<'a> {
                     .get(folder.as_str())
                     .and_then(|began| first_since(began, start.at))
             {
-                self.found.insert(start.to.clone(), agent.clone());
+                self.learn(start.to.clone(), start.at, agent);
             }
-            let Some(agent) = self.agent(&start.to) else {
+            let Some(agent) = self.agent(&start.to, start.at) else {
                 continue;
             };
             let brief = prompts.get(&agent).copied();
@@ -205,7 +214,7 @@ impl<'a> Known<'a> {
                 continue;
             };
             if let Some(line) = brief.words.first_line() {
-                self.briefs.insert(line, agent);
+                self.learn(Address::Brief(line.to_owned()), start.at, &agent);
             }
             briefs.insert(&start.id, brief);
         }
@@ -233,42 +242,4 @@ fn first_since<'a>(began: &[(UnixMillis, &'a AgentId)], made: UnixMillis) -> Opt
     let first = began.partition_point(|(since, _)| since.0 < earliest);
     let (since, agent) = began.get(first)?;
     (since.0 <= made.0.saturating_add_unsigned(SOON)).then_some(*agent)
-}
-
-/// Messages of the same words sent to a name, in order of time. Each is looked
-/// at a fixed number of times, however many say the same.
-#[derive(Default)]
-struct Sent<'a> {
-    messages: Vec<&'a Message<Address>>,
-    /// For each run of messages from one sender, where the next run begins.
-    runs: VecDeque<usize>,
-    /// The first that is not too old for what was got last.
-    next: usize,
-}
-
-impl<'a> Sent<'a> {
-    fn push(&mut self, message: &'a Message<Address>) {
-        let last = self.messages.last();
-        if last.is_some_and(|last| last.from != message.from) {
-            self.runs.push_back(self.messages.len());
-        }
-        self.messages.push(message);
-    }
-
-    /// The first sent soon before or after `got` by another than who got it.
-    /// Ask in order of time.
-    fn twin(&mut self, got: &Message<Address>) -> Option<&'a Message<Address>> {
-        let earliest = got.at.0.saturating_sub_unsigned(SOON);
-        while self.messages.get(self.next)?.at.0 < earliest {
-            self.next += 1;
-            if self.runs.front() == Some(&self.next) {
-                self.runs.pop_front();
-            }
-        }
-        let mut sent = *self.messages.get(self.next)?;
-        if sent.from == got.to {
-            sent = *self.messages.get(*self.runs.front()?)?;
-        }
-        (sent.at.0 <= got.at.0.saturating_add_unsigned(SOON)).then_some(sent)
-    }
 }

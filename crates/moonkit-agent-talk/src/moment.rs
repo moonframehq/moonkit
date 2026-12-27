@@ -30,7 +30,8 @@ impl Moment {
 
 impl Transcript {
     /// How things stood at `at`. Something asked is waited for until it is
-    /// answered, fails or is stopped.
+    /// answered, fails or is stopped. A chat another started is done with what
+    /// it was started for once it replies, whether or not it reports back.
     #[must_use]
     pub fn moment(&self, at: UnixMillis) -> Moment {
         let said = self.messages.partition_point(|message| message.at <= at);
@@ -45,13 +46,21 @@ impl Transcript {
                 | Kind::Plan(Approval::Asked)
                 | Kind::Permission(Approval::Asked) => {
                     waits.asked(from, to, message.at);
+                    if message.kind == Kind::Start {
+                        waits.started.entry(to).or_default().push(from);
+                    }
                     // A person who writes has also read what they were asked.
                     if message.kind == Kind::Prompt {
                         waits.answered(to, &Party::User);
                     }
                 },
-                Kind::Reply
-                | Kind::Answer
+                Kind::Reply => {
+                    waits.answered(to, from);
+                    for starter in waits.started.remove(from).unwrap_or_default() {
+                        waits.answered(starter, from);
+                    }
+                },
+                Kind::Answer
                 | Kind::Failure
                 | Kind::Report
                 | Kind::Plan(Approval::Given | Approval::Refused)
@@ -89,6 +98,8 @@ struct Waits<'a> {
     /// Both sides of each wait, by either.
     of: HashMap<&'a Party, HashSet<(&'a Party, &'a Party)>>,
     asked: usize,
+    /// Who started a chat that has not replied yet.
+    started: HashMap<&'a Party, Vec<&'a Party>>,
 }
 
 impl<'a> Waits<'a> {

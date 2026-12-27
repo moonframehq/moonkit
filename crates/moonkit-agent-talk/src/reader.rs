@@ -10,7 +10,7 @@ pub struct Reader {
 
 #[derive(Debug)]
 enum Log {
-    Claude(claude::Log),
+    Claude(Box<claude::Log>),
     Codex(codex::Log),
 }
 
@@ -26,7 +26,7 @@ impl From<serde_json::Error> for NotUnderstood {
 impl Reader {
     pub fn new(app: App) -> Self {
         let log = match app {
-            App::Claude => Log::Claude(claude::Log::default()),
+            App::Claude => Log::Claude(Box::default()),
             App::Codex => Log::Codex(codex::Log::default()),
         };
         Self { log, unread: 0 }
@@ -39,14 +39,15 @@ impl Reader {
         if line.trim_ascii().is_empty() {
             return Vec::new();
         }
+        let mut told = Vec::new();
         let read = match &mut self.log {
-            Log::Claude(log) => log.line(line),
-            Log::Codex(log) => log.line(line),
+            Log::Claude(log) => log.line(line, &mut told),
+            Log::Codex(log) => log.line(line, &mut told),
         };
-        read.unwrap_or_else(|NotUnderstood| {
+        if let Err(NotUnderstood) = read {
             self.unread += 1;
-            Vec::new()
-        })
+        }
+        told
     }
 
     /// How many lines were not understood. More than a few means the program
