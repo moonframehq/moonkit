@@ -220,15 +220,25 @@ fn fills_as_a_person_types() {
 fn reads_the_text_in_shadow_roots() {
     let html = r#"<p>Outside</p><div id=a></div><div style="display:none"><div id=b></div></div>
         <div id=c><i>Slotted</i></div>
+        <div id=e style="visibility:hidden"></div>
         <script>
           const fill = (host, html) => { host.attachShadow({ mode: 'open' }).innerHTML = html; };
           fill(a, '<style>p { color: red }</style>Loose<h2>Plans</h2><p hidden>Not shown</p><div id=d></div>');
           fill(a.shadowRoot.querySelector('#d'), '<div style="display:contents"><p>Deep</p></div>');
           fill(b, '<p>Not drawn</p>');
+          fill(e, 'Not seen<div style="display:contents">Not seen<b style="visibility:visible">Shown again</b></div>');
           fill(c, '<p>Around <slot></slot></p>');
         </script>"#;
     let (snapshot, ..) = act("shadows", html, &[], "0");
-    for shown in ["Outside", "Loose", "Plans", "Deep", "Around", "Slotted"] {
+    for shown in [
+        "Outside",
+        "Loose",
+        "Plans",
+        "Deep",
+        "Around",
+        "Slotted",
+        "Shown again",
+    ] {
         assert_eq!(
             snapshot.text.matches(shown).count(),
             1,

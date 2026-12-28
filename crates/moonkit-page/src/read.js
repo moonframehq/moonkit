@@ -75,14 +75,17 @@
     return false;
   };
   var textIn = function (node) {
-    if (node.nodeType === 3) return node.data;
+    if (node.nodeType === 3) {
+      var around = node.parentElement || node.getRootNode().host;
+      return getComputedStyle(around).visibility === "visible" ? node.data : "";
+    }
     if (node.nodeType !== 1 || !drawn(node)) return "";
     if (getComputedStyle(node).display !== "contents") return node.innerText || "";
     return Array.from(node.childNodes).map(textIn).join("\n");
   };
   var text = document.body ? document.body.innerText : "";
   shadows.forEach(function (host) {
-    if (text.length >= longest || !drawn(host) || getComputedStyle(host).visibility !== "visible") return;
+    if (text.length >= longest || !drawn(host)) return;
     text += "\n" + Array.from(host.shadowRoot.childNodes).map(textIn).join("\n");
   });
   // A secret is never read, only that there is one.
