@@ -9,6 +9,7 @@ Moonframe to use them.
 | Crate | What it does |
 | --- | --- |
 | [`moonkit-agent-talk`](crates/moonkit-agent-talk) | What coding agents, their sub-agents and you say to each other, read from Claude Code's and Codex's logs, and a clock to replay it |
+| [`moonkit-page`](crates/moonkit-page) | A web page a person and an agent share: reading it as numbered elements, acting on them, and notes on it, for any web engine |
 | [`moonkit-schedule`](crates/moonkit-schedule) | When jobs run: triggers, next-run times, job states, and blocking and async `Store` traits |
 | [`moonkit-time`](crates/moonkit-time) | The time type the other crates share and export again |
 

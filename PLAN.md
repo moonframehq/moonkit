@@ -23,6 +23,7 @@ at least two apps use it and their own copies are gone.
 | # | Crate | What it holds | Comes from | Used by |
 | --- | --- | --- | --- | --- |
 | done | `moonkit-schedule` | When jobs run | Moonframe, Moltis | Moonframe, Moltis |
+| started | `moonkit-page` | Reading a page, acting on it, and notes on it | Sheprd's annotations, Moltis's `browser` | all three |
 | 1 | `moonkit-machine` | The virtual machine protocol | `sheprd-machine-protocol` | Sheprd, Moltis |
 | 2 | `moonkit-voice` | Speech services as data: requests to send, answers to read | `moonframe-voice-core` | all three |
 | 3 | `moonkit-host` | Finding programs, starting them, private files, home folders | `sheprd-client`, and a copy in each app | all three |
@@ -49,6 +50,20 @@ one here: it counts weekdays from 0 for Sunday and fires when either day field
 matches, while ours counts from 1 and needs both. Add it as its own trigger,
 so no saved automation moves to another day. Its commit and pull request
 triggers stay in Sheprd.
+
+### `moonkit-page`
+
+The scripts that run in a page and the types that read their answers. The
+picker and the notes come from Sheprd, and the numbered elements from Moltis.
+Each app keeps its own pages: Moltis drives Chromium over CDP and runs the
+scripts itself, while Sheprd and Moonframe implement the `Page` trait for each
+platform's web view.
+
+- Moonframe starts with it, for the browser in Simple.
+- Sheprd then deletes `browser/annotate.rs` and `annotate.js`. Its wording and
+  its panel stay.
+- Moltis then deletes most of `browser/src/snapshot.rs`. Its references are
+  plain numbers today, so its tool's arguments change with it.
 
 ### 1. `moonkit-machine`
 

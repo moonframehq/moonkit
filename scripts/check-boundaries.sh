@@ -27,7 +27,7 @@ check() {
 for manifest in crates/*/Cargo.toml; do
   check "$(basename "$(dirname "$manifest")")" "$apps_and_ui"
 done
-for crate in moonkit-agent-talk moonkit-schedule moonkit-time; do
+for crate in moonkit-agent-talk moonkit-page moonkit-schedule moonkit-time; do
   check "$crate" "$runtime_and_storage"
 done
 echo "Boundaries hold."
