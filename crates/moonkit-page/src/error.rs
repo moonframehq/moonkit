@@ -17,6 +17,8 @@ pub enum Error {
     Unsupported,
     #[error("the web engine failed")]
     Engine(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("not a place on a page")]
+    NotOnPage,
     #[error("'{0}' does not name an element, expected one such as s1e2")]
     ElementId(String),
 }

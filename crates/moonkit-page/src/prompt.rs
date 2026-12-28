@@ -61,7 +61,12 @@ fn write_note(out: &mut String, number: usize, noted: &Noted<'_>) -> std::fmt::R
             writeln!(
                 out,
                 "\n{number}. On a region the user drew: {:.0}\u{d7}{:.0} px at ({:.0}, {:.0}) on the page, in a {:.0}\u{d7}{:.0} view",
-                rect.width, rect.height, rect.x, rect.y, viewport.width, viewport.height
+                rect.width(),
+                rect.height(),
+                rect.x(),
+                rect.y(),
+                viewport.width(),
+                viewport.height()
             )?;
             if !container.is_empty() {
                 writeln!(out, "   Inside: {}", code(container))?;

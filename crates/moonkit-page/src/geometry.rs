@@ -1,4 +1,7 @@
-use serde::Deserialize;
+use {
+    crate::{Error, Result},
+    serde::Deserialize,
+};
 
 /// Coordinates beyond this are not a real page.
 const MAX: f64 = 10_000_000.;
@@ -7,17 +10,12 @@ fn sane(value: f64) -> bool {
     value.is_finite() && value.abs() <= MAX
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("not a place on a page")]
-pub(crate) struct NotOnPage;
-
 /// A place in CSS pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(try_from = "RawPoint")]
-#[non_exhaustive]
 pub struct Point {
-    pub x: f64,
-    pub y: f64,
+    x: f64,
+    y: f64,
 }
 
 #[derive(Deserialize)]
@@ -27,23 +25,34 @@ struct RawPoint {
 }
 
 impl TryFrom<RawPoint> for Point {
-    type Error = NotOnPage;
+    type Error = Error;
 
-    fn try_from(RawPoint { x, y }: RawPoint) -> Result<Self, NotOnPage> {
+    fn try_from(RawPoint { x, y }: RawPoint) -> Result<Self> {
         if !sane(x) || !sane(y) {
-            return Err(NotOnPage);
+            return Err(Error::NotOnPage);
         }
         Ok(Self { x, y })
+    }
+}
+
+impl Point {
+    #[must_use]
+    pub fn x(self) -> f64 {
+        self.x
+    }
+
+    #[must_use]
+    pub fn y(self) -> f64 {
+        self.y
     }
 }
 
 /// A size in CSS pixels, never negative.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(try_from = "RawSize")]
-#[non_exhaustive]
 pub struct Size {
-    pub width: f64,
-    pub height: f64,
+    width: f64,
+    height: f64,
 }
 
 #[derive(Deserialize)]
@@ -53,25 +62,36 @@ struct RawSize {
 }
 
 impl TryFrom<RawSize> for Size {
-    type Error = NotOnPage;
+    type Error = Error;
 
-    fn try_from(RawSize { width, height }: RawSize) -> Result<Self, NotOnPage> {
+    fn try_from(RawSize { width, height }: RawSize) -> Result<Self> {
         if !sane(width) || !sane(height) || width < 0. || height < 0. {
-            return Err(NotOnPage);
+            return Err(Error::NotOnPage);
         }
         Ok(Self { width, height })
+    }
+}
+
+impl Size {
+    #[must_use]
+    pub fn width(self) -> f64 {
+        self.width
+    }
+
+    #[must_use]
+    pub fn height(self) -> f64 {
+        self.height
     }
 }
 
 /// A rectangle in CSS pixels, at least one pixel each way.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "RawRect")]
-#[non_exhaustive]
 pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
 }
 
 #[derive(Deserialize)]
@@ -83,17 +103,21 @@ struct RawRect {
 }
 
 impl TryFrom<RawRect> for Rect {
-    type Error = NotOnPage;
+    type Error = Error;
 
-    fn try_from(raw: RawRect) -> Result<Self, NotOnPage> {
-        let RawRect {
-            x,
-            y,
-            width,
-            height,
-        } = raw;
+    fn try_from(raw: RawRect) -> Result<Self> {
+        Self::new(raw.x, raw.y, raw.width, raw.height)
+    }
+}
+
+impl Rect {
+    /// # Errors
+    ///
+    /// [`Error::NotOnPage`] when it is under a pixel wide or high, or further
+    /// away than any page reaches.
+    pub fn new(x: f64, y: f64, width: f64, height: f64) -> Result<Self> {
         if ![x, y, width, height].into_iter().all(sane) || width < 1. || height < 1. {
-            return Err(NotOnPage);
+            return Err(Error::NotOnPage);
         }
         Ok(Self {
             x,
@@ -102,9 +126,27 @@ impl TryFrom<RawRect> for Rect {
             height,
         })
     }
-}
 
-impl Rect {
+    #[must_use]
+    pub fn x(self) -> f64 {
+        self.x
+    }
+
+    #[must_use]
+    pub fn y(self) -> f64 {
+        self.y
+    }
+
+    #[must_use]
+    pub fn width(self) -> f64 {
+        self.width
+    }
+
+    #[must_use]
+    pub fn height(self) -> f64 {
+        self.height
+    }
+
     #[must_use]
     pub fn center(self) -> Point {
         Point {

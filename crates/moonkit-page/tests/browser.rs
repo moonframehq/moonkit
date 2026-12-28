@@ -109,6 +109,7 @@ fn reads_what_can_be_used() {
         <input type=password value=hunter2 aria-label=Password>
         <input autocomplete="section-x cc-number" value=4111 placeholder=Card>
         <input type=checkbox id=t checked><label for=t>Terms</label>
+        <select aria-label=Expiry autocomplete=cc-exp-month><option>01<option selected>12 December</select>
         <select aria-label=Size><option>Small<option selected>Large</select>
         <button disabled>Send</button>
         <button style="display:none">Hidden</button>
@@ -124,11 +125,12 @@ fn reads_what_can_be_used() {
         r#"[s1e2] textbox "Password" = (hidden)"#,
         r#"[s1e3] textbox "Card" = (hidden)"#,
         r#"[s1e4] checkbox "Terms", on"#,
-        r#"[s1e5] combobox "Size" = "Large""#,
-        r#"[s1e6] button "Send", disabled"#,
-        r#"[s1e7] link "Help""#,
-        r#"[s1e8] button "In shadow""#,
-        r#"[s1e9] button "Far", out of view"#,
+        r#"[s1e5] combobox "Expiry" = (hidden)"#,
+        r#"[s1e6] combobox "Size" = "Large""#,
+        r#"[s1e7] button "Send", disabled"#,
+        r#"[s1e8] link "Help""#,
+        r#"[s1e9] button "In shadow""#,
+        r#"[s1e10] button "Far", out of view"#,
     ]);
     assert!(snapshot.text.starts_with("Join\n"));
     let all = format!("{snapshot}{snapshot:?}");
@@ -215,6 +217,73 @@ fn fills_as_a_person_types() {
 
 #[test]
 #[ignore = "needs a browser"]
+fn reads_the_text_in_shadow_roots() {
+    let html = r#"<p>Outside</p><div id=a></div><div style="display:none"><div id=b></div></div>
+        <div id=c><i>Slotted</i></div>
+        <script>
+          const fill = (host, html) => { host.attachShadow({ mode: 'open' }).innerHTML = html; };
+          fill(a, '<style>p { color: red }</style>Loose<h2>Plans</h2><p hidden>Not shown</p><div id=d></div>');
+          fill(a.shadowRoot.querySelector('#d'), '<div style="display:contents"><p>Deep</p></div>');
+          fill(b, '<p>Not drawn</p>');
+          fill(c, '<p>Around <slot></slot></p>');
+        </script>"#;
+    let (snapshot, ..) = act("shadows", html, &[], "0");
+    for shown in ["Outside", "Loose", "Plans", "Deep", "Around", "Slotted"] {
+        assert_eq!(
+            snapshot.text.matches(shown).count(),
+            1,
+            "{shown}: {}",
+            snapshot.text
+        );
+    }
+    for hidden in ["Not", "color"] {
+        assert!(
+            !snapshot.text.contains(hidden),
+            "{hidden}: {}",
+            snapshot.text
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_picked_selector_finds_its_element() {
+    let ids = [
+        "go",
+        "1st",
+        "-",
+        ":r1:",
+        "a\u{a0}b",
+        "a  b ",
+        "\u{e9}t\u{e9}",
+        "x\u{200b}\u{1f525}",
+        "a\\\"b",
+    ];
+    let pick = "(() => { const b = document.body.firstElementChild; b.id = ID; posted.length = 0;
+        const at = { bubbles: true, cancelable: true, clientX: 15, clientY: 15 };
+        for (const n of ['mousedown', 'mouseup', 'click']) b.dispatchEvent(new MouseEvent(n, at)); return posted[0]; })()";
+    let start = format!(
+        "window.posted = []; window.ipc = {{ postMessage: (m) => posted.push(m) }}; {}",
+        picker::start([])
+    );
+    let picks = ids.map(|id| {
+        let id = serde_json::to_string(id).unwrap();
+        let found = "((m) => m && document.querySelector(JSON.parse(m).target.selector) === document.body.firstElementChild ? m : 'lost: ' + m)";
+        format!("{found}({})", pick.replace("ID", &id))
+    });
+    let mut scripts = vec![start.as_str()];
+    scripts.extend(picks.iter().map(String::as_str));
+    for (id, answer) in ids
+        .iter()
+        .zip(&run("selectors", "<button>Go</button>", &scripts)[1..])
+    {
+        assert!(picker::Report::parse(answer).is_some(), "{id:?}: {answer}");
+        assert!(answer.contains('#'), "{id:?} is used: {answer}");
+    }
+}
+
+#[test]
+#[ignore = "needs a browser"]
 fn picks_scrolls_and_leaves_no_trace() {
     let html = "<button id=go onclick=\"document.title = 'clicked'\">Go</button><div style=height:3000px></div>";
     let start = format!(
@@ -236,7 +305,7 @@ fn picks_scrolls_and_leaves_no_trace() {
     };
     assert!(shot.is_some());
     assert!(matches!(anchor, moonkit_page::Anchor::Element { selector, .. } if selector == "#go"));
-    assert_eq!(scroll.read(&answers[3]).unwrap().y, 250.);
+    assert_eq!(scroll.read(&answers[3]).unwrap().y(), 250.);
     assert_eq!(
         answers[4], "Test2",
         "the page was not clicked, and only head and body are left"

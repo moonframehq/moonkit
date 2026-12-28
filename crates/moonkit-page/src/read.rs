@@ -69,7 +69,8 @@ impl FromStr for ElementId {
 pub struct Snapshot {
     pub title: String,
     pub url: String,
-    /// What the page shows, a line for each of its own.
+    /// What the page shows, a line for each of its own. What is in shadow roots
+    /// comes after the rest.
     pub text: String,
     /// What can be used, in the page's order.
     pub elements: Vec<Element>,

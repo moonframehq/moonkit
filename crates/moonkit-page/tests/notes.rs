@@ -4,7 +4,7 @@
 
 use {
     moonkit_page::{
-        Anchor, Note, Noted,
+        Anchor, Note, Noted, Rect,
         picker::{self, Mode, Report},
         prompt,
     },
@@ -78,12 +78,39 @@ fn a_region_is_placed_on_the_page_and_its_picture_in_the_viewport() {
     let Some(Report::Picked { anchor, shot }) = picked(region()) else {
         panic!("not a pick");
     };
-    assert_eq!(shot.map(|shot| shot.y), Some(7.));
+    assert_eq!(shot.map(Rect::y), Some(7.));
     let Anchor::Region { rect, covers, .. } = anchor else {
         panic!("not a region");
     };
-    assert_eq!(rect.y, 407.);
+    assert_eq!(rect.y(), 407.);
     assert_eq!(covers.len(), 8);
+}
+
+#[test]
+fn a_selector_is_kept_as_it_is_or_refused() {
+    let on = |selector: &str| {
+        picked(
+            json!({ "kind": "element", "selector": selector, "tag": "P", "text": "", "html": "" }),
+        )
+    };
+    assert!(on("#a\\0000a0b > p:nth-of-type(2)").is_some());
+    for changed in ["#a\u{a0}b", "#a\u{200b}b", "#a  > p", &"p".repeat(5000)] {
+        assert_eq!(on(changed), None, "{changed}");
+    }
+    let mut region = region();
+    region["covers"][0]["selector"] = json!("#a\u{a0}b");
+    let Anchor::Region { covers, .. } = anchor(region) else {
+        panic!("not a region");
+    };
+    assert_eq!(covers.len(), 7);
+}
+
+#[test]
+fn a_rectangle_is_always_one() {
+    assert!(Rect::new(-5., 0., 1., 1.).is_ok());
+    for (width, height) in [(0., 5.), (5., -1.), (f64::NAN, 5.), (5., 1e300)] {
+        assert!(Rect::new(0., 0., width, height).is_err());
+    }
 }
 
 #[test]

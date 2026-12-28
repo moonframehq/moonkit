@@ -21,7 +21,7 @@ const SCRIPT: &str = include_str!("picker.js");
 const MAX_MESSAGE: usize = 64 * 1024;
 /// Elements a region lists.
 const MAX_COVERED: usize = 8;
-const MAX_SELECTOR: usize = 1000;
+const MAX_SELECTOR: usize = 4000;
 const MAX_SUMMARY: usize = 300;
 const MAX_DATA: usize = 8 * 1024;
 
@@ -73,7 +73,7 @@ fn marker(number: usize, anchor: &Anchor) -> Option<serde_json::Value> {
         .then(|| serde_json::json!({ "number": number, "selector": selector })),
         Anchor::Region { rect, .. } => Some(serde_json::json!({
             "number": number,
-            "rect": { "x": rect.x, "y": rect.y, "width": rect.width, "height": rect.height },
+            "rect": { "x": rect.x(), "y": rect.y(), "width": rect.width(), "height": rect.height() },
         })),
         Anchor::Page | Anchor::Sent { .. } => None,
     }
@@ -107,7 +107,7 @@ impl Report {
             Message::Cancel => Some(Self::Cancelled),
             Message::Send { summary, data } => sent(&summary, &data).map(Self::Sent),
             Message::Pick { target } => {
-                let (anchor, shot) = target.read();
+                let (anchor, shot) = target.read()?;
                 Some(Self::Picked { anchor, shot })
             },
         }
@@ -165,8 +165,8 @@ struct RawCovered {
 }
 
 impl Target {
-    fn read(self) -> (Anchor, Option<Rect>) {
-        match self {
+    fn read(self) -> Option<(Anchor, Option<Rect>)> {
+        Some(match self {
             Self::Element {
                 selector,
                 tag,
@@ -175,7 +175,7 @@ impl Target {
                 rect,
             } => {
                 let anchor = Anchor::Element {
-                    selector: line(&selector, MAX_SELECTOR),
+                    selector: exact(selector)?,
                     tag: clean::word(&tag),
                     text: line(&text, 300),
                     html: line(&html, 2000),
@@ -189,7 +189,7 @@ impl Target {
                 rect,
             } => {
                 let anchor = Anchor::Selection {
-                    selector: line(&selector, MAX_SELECTOR),
+                    selector: exact(selector)?,
                     tag: clean::word(&tag),
                     quote: line(&quote, 1000),
                 };
@@ -203,22 +203,34 @@ impl Target {
                 covers,
                 text,
             } => {
-                let covered = |raw: RawCovered| Covered {
-                    selector: line(&raw.selector, MAX_SELECTOR),
-                    tag: clean::word(&raw.tag),
-                    text: line(&raw.text, 120),
+                let covered = |raw: RawCovered| {
+                    Some(Covered {
+                        selector: exact(raw.selector)?,
+                        tag: clean::word(&raw.tag),
+                        text: line(&raw.text, 120),
+                    })
                 };
                 let anchor = Anchor::Region {
                     rect: rect.offset(scroll),
                     viewport,
-                    container: line(&container, MAX_SELECTOR),
-                    covers: covers.into_iter().take(MAX_COVERED).map(covered).collect(),
+                    container: exact(container)?,
+                    covers: covers
+                        .into_iter()
+                        .take(MAX_COVERED)
+                        .filter_map(covered)
+                        .collect(),
                     text: line(&text, 600),
                 };
                 (anchor, Some(rect))
             },
-        }
+        })
     }
+}
+
+/// A selector as it came, as a cleaned one could name another element. The
+/// picker escapes what [`line`] would change, so any other is not its own.
+fn exact(selector: String) -> Option<String> {
+    (line(&selector, MAX_SELECTOR) == selector).then_some(selector)
 }
 
 /// Too much data is refused rather than cut into JSON that does not parse.

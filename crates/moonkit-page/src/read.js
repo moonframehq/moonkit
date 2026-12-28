@@ -20,10 +20,13 @@
     return String(text === null || text === undefined ? "" : text).slice(0, limit);
   };
   var found = [];
+  var shadows = [];
   var visit = function (root) {
     root.querySelectorAll("*").forEach(function (element) {
       if (element.matches(usable)) found.push(element);
-      if (element.shadowRoot) visit(element.shadowRoot);
+      if (!element.shadowRoot) return;
+      shadows.push(element);
+      visit(element.shadowRoot);
     });
   };
   visit(document);
@@ -63,16 +66,37 @@
     }
     return "";
   };
+  // innerText leaves out shadow roots, and answers with all the text of an
+  // element that is not drawn.
+  var drawn = function (element) {
+    for (; element; element = element.parentElement || element.getRootNode().host) {
+      if (getComputedStyle(element).display !== "contents") return element.getClientRects().length > 0;
+    }
+    return false;
+  };
+  var textIn = function (node) {
+    if (node.nodeType === 3) return node.data;
+    if (node.nodeType !== 1 || !drawn(node)) return "";
+    if (getComputedStyle(node).display !== "contents") return node.innerText || "";
+    return Array.from(node.childNodes).map(textIn).join("\n");
+  };
+  var text = document.body ? document.body.innerText : "";
+  shadows.forEach(function (host) {
+    if (text.length >= longest || !drawn(host) || getComputedStyle(host).visibility !== "visible") return;
+    text += "\n" + Array.from(host.shadowRoot.childNodes).map(textIn).join("\n");
+  });
   // A secret is never read, only that there is one.
   var valueOf = function (element) {
     var tag = element.localName;
+    var secret = element.type === "password" || secrets.test(element.autocomplete || "");
     if (tag === "select") {
+      if (secret) return element.value ? "secret" : null;
       return { shown: cut(Array.from(element.selectedOptions).map(function (one) { return one.label; }).join(", "), 400) };
     }
     if (element.isContentEditable) return { shown: cut(element.innerText, 400) };
     if (tag !== "textarea" && !(tag === "input" && !/^(button|checkbox|radio)$/.test(inputs[element.type]))) return null;
     if (!element.value) return null;
-    if (element.type === "password" || secrets.test(element.autocomplete || "")) return "secret";
+    if (secret) return "secret";
     return { shown: cut(element.value, 400) };
   };
   var checkedOf = function (element) {
@@ -98,7 +122,7 @@
   return JSON.stringify({
     title: cut(document.title, 1000),
     url: cut(location.href, 8000),
-    text: cut(document.body ? document.body.innerText : "", longest),
+    text: cut(text, longest),
     elements: kept.map(function (one, index) {
       var rect = one.rect;
       return {

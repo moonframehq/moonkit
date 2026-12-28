@@ -40,13 +40,24 @@
     return node === host || host.contains(node);
   };
 
+  // As CSS.escape does, and what shows nothing or could be taken for a space
+  // is spelled out too, so a selector can be read, kept and sent as it is.
+  var escaped = function (id) {
+    return Array.from(id).map(function (c, index) {
+      if (/[A-Za-z_]/.test(c) || (index > 0 && /[0-9-]/.test(c))) return c;
+      if (/[\p{L}\p{N}]/u.test(c) && !/[\x00-\x7f\p{Default_Ignorable_Code_Point}]/u.test(c)) return c;
+      if (/[!-~]/.test(c) && !/[0-9]/.test(c)) return "\\" + c;
+      return "\\" + c.codePointAt(0).toString(16).padStart(6, "0");
+    }).join("");
+  };
+
   // A path of tag:nth-of-type steps from <body>, or from the nearest
   // element with a unique id.
   var selectorOf = function (element) {
     var steps = [];
     for (var node = element; node && node.nodeType === 1 && node !== document.documentElement; node = node.parentElement) {
-      if (node.id && window.CSS && CSS.escape) {
-        var byId = "#" + CSS.escape(node.id);
+      if (node.id && node.id.length <= 200) {
+        var byId = "#" + escaped(node.id);
         try {
           if (document.querySelectorAll(byId).length === 1) {
             steps.unshift(byId);
