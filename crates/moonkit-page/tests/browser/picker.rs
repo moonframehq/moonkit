@@ -154,3 +154,18 @@ fn a_long_quote_says_it_was_cut() {
     };
     assert!(on.quote().ends_with('\u{2026}'), "{on:?}");
 }
+
+#[test]
+#[ignore = "needs a browser"]
+fn the_html_of_the_whole_page_has_no_tokens() {
+    let html = r#"<meta name=csrf-token content=SECRET-meta><p>Short</p>
+        <iframe srcdoc="SECRET-frame" height=20></iframe>"#;
+    let mut browser = picking("whole-page", html);
+    browser.run("document.head.append(document.querySelector('meta')); 0");
+    let Anchor::Element(on) = pick(&mut browser, 400, 400) else {
+        panic!("not an element");
+    };
+    assert_eq!(on.tag(), "html", "below the body is the page itself");
+    assert!(on.html().contains("csrf-token") && on.html().contains("<iframe"));
+    assert!(!on.html().contains("SECRET"), "{on:?}");
+}

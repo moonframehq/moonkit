@@ -106,6 +106,9 @@
       var twin = copies[index];
       if (one.localName === "script") twin.textContent = "";
       if (one.localName === "template") twin.innerHTML = "";
+      // A page keeps tokens in its head, and a frame can hold a page of its own.
+      if (one.localName === "meta") twin.removeAttribute("content");
+      if (one.localName === "iframe") twin.removeAttribute("srcdoc");
       var field = /^(input|select|textarea|button)$/.test(one.localName);
       if (!field || (one.type !== "hidden" && !secret(one))) return;
       Array.from(twin.attributes).forEach(function (attribute) {

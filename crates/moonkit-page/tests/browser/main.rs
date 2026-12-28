@@ -391,6 +391,7 @@ fn a_secret_stays_one_when_the_page_shows_it() {
         <button onclick="field.type = 'text'">Show</button>
         <input name=cardNumber value=4111><label>Security code <input value=987></label>
         <input id=otp value=123456><input aria-label="API key" value=sk-1>
+        <b id=by>Card number</b><input aria-labelledby="none by" value=4222>
         <input aria-label="Discard notes" value=plain>"#;
     let mut reader = Reader::default();
     let first = reader.read();
@@ -409,7 +410,7 @@ fn a_secret_stays_one_when_the_page_shows_it() {
         .iter()
         .filter_map(|element| element.value.clone())
         .collect();
-    let mut expected = vec![Value::Secret; 5];
+    let mut expected = vec![Value::Secret; 6];
     expected.push(Value::Shown("plain".to_owned()));
     assert_eq!(values, expected);
 }

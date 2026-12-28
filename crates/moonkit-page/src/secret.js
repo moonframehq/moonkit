@@ -11,6 +11,10 @@
   var said = ["name", "id", "autocomplete", "aria-label", "placeholder", "title"].map(function (name) {
     return element.getAttribute(name) || "";
   }).concat(Array.from(element.labels || []).map(function (label) { return label.innerText; }));
+  (element.getAttribute("aria-labelledby") || "").split(/\s+/).forEach(function (id) {
+    var label = id && element.getRootNode().getElementById(id);
+    if (label) said.push(label.textContent);
+  });
   // `cardNumber`, `card-number` and "Card number" are the same words.
   var words = said.join(" | ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().replace(/[^a-z0-9|]+/g, " ");
   return new RegExp([
