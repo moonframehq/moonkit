@@ -6,19 +6,23 @@ use {
 /// Longer answers are refused before they are parsed.
 const MAX_ANSWER: usize = 1024 * 1024;
 
-type Parse<T> = Box<dyn FnOnce(&str) -> Result<T>>;
+type Parse<T> = Box<dyn FnOnce(&str) -> Result<T> + Send>;
 
 /// A script to run in a page, and how to read what it answers.
 ///
 /// The script is one expression whose value is a string. [`Call::read`] takes
 /// that string itself, not the JSON an engine may wrap a script's value in.
+/// It is `Send`, so an async driver can hold one while the page answers.
 pub struct Call<T> {
     script: String,
     parse: Parse<T>,
 }
 
 impl<T> Call<T> {
-    pub(crate) fn new(script: String, parse: impl FnOnce(&str) -> Result<T> + 'static) -> Self {
+    pub(crate) fn new(
+        script: String,
+        parse: impl FnOnce(&str) -> Result<T> + Send + 'static,
+    ) -> Self {
         Self {
             script,
             parse: Box::new(parse),

@@ -5,7 +5,7 @@
 use {
     moonkit_page::{
         Abilities, Action, Call, Done, ElementId, Error, Outcome, Page, PageExt, Reader, Rect,
-        Refusal, Scripts, Snapshot, Value,
+        Refusal, Scripts, Snapshot, Value, scroll_by,
     },
     serde_json::json,
     std::{cell::RefCell, rc::Rc},
@@ -134,6 +134,24 @@ fn a_field_that_does_not_take_the_text_says_so() {
     .read(r#"{"refused":{"why":"invalid_value"}}"#)
     .unwrap();
     assert_eq!(outcome, Outcome::Refused(Refusal::InvalidValue));
+}
+
+#[test]
+fn an_async_driver_can_hold_a_call_on_any_thread() {
+    fn sendable<T: Send>(_: T) {}
+    async fn evaluate(_: &str) -> String {
+        String::new()
+    }
+
+    let mut reader = Reader::default();
+    sendable(async move {
+        let call = reader.read();
+        let answer = evaluate(call.script()).await;
+        call.read(&answer)
+    });
+    let id: ElementId = "s1e1".parse().unwrap();
+    sendable(Action::Click.on(id));
+    sendable(scroll_by(0, 1));
 }
 
 /// A page that answers later, as an engine does.
