@@ -156,6 +156,13 @@ fn markers_arrive_as_data() {
     let (_, markers) = script.rsplit_once("}), ").unwrap();
     let markers: Value = serde_json::from_str(markers.strip_suffix(')').unwrap()).unwrap();
     assert_eq!(markers, json!([{ "number": 2, "selector": selector }]));
+
+    let region = Note::new(anchor(region()), "Tight").unwrap();
+    let script = picker::start([&region]);
+    let (_, markers) = script.rsplit_once("}), ").unwrap();
+    let markers: Value = serde_json::from_str(markers.strip_suffix(')').unwrap()).unwrap();
+    let rect = json!({ "x": 5., "y": 407., "width": 200., "height": 90. });
+    assert_eq!(markers, json!([{ "number": 1, "rect": rect }]));
     assert_ne!(picker::mode(Mode::Pick), picker::mode(Mode::Region));
 }
 

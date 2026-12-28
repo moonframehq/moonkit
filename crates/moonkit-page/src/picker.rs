@@ -20,7 +20,7 @@ use {
         Anchor, Covered, ElementAnchor, Note, Point, Rect, RegionAnchor, SelectionAnchor,
         SentAnchor, Size,
     },
-    serde::Deserialize,
+    serde::{Deserialize, Serialize},
 };
 
 const SCRIPT: &str = include_str!("picker.js");
@@ -42,13 +42,13 @@ pub enum Mode {
 /// page with their number, from one.
 #[must_use]
 pub fn start<'a>(notes: impl IntoIterator<Item = &'a Note>) -> String {
-    let markers: Vec<serde_json::Value> = notes
+    let markers: Vec<Marker<'_>> = notes
         .into_iter()
         .enumerate()
         .filter_map(|(index, note)| marker(index + 1, note.anchor()))
         .collect();
     // JSON is a JavaScript expression, so the markers arrive as data.
-    let markers = serde_json::Value::from(markers);
+    let markers = serde_json::json!(markers);
     format!("{}({}, {markers})", SCRIPT.trim(), SECRET.trim())
 }
 
@@ -70,23 +70,32 @@ pub fn mode(mode: Mode) -> &'static str {
     }
 }
 
-fn marker(number: usize, anchor: &Anchor) -> Option<serde_json::Value> {
-    let at = |selector: &str| {
-        (!selector.is_empty())
-            .then(|| serde_json::json!({ "number": number, "selector": selector }))
+/// A note's place, as the picker reads it.
+#[derive(Serialize)]
+struct Marker<'a> {
+    number: usize,
+    #[serde(flatten)]
+    on: Marked<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Marked<'a> {
+    Selector(&'a str),
+    Rect(Rect),
+}
+
+fn marker(number: usize, anchor: &Anchor) -> Option<Marker<'_>> {
+    let on = match anchor {
+        Anchor::Element(on) => Marked::Selector(on.selector()),
+        Anchor::Selection(on) => Marked::Selector(on.selector()),
+        Anchor::Region(region) => Marked::Rect(region.rect()),
+        Anchor::Page | Anchor::Sent(_) => return None,
     };
-    match anchor {
-        Anchor::Element(on) => at(on.selector()),
-        Anchor::Selection(on) => at(on.selector()),
-        Anchor::Region(region) => {
-            let rect = region.rect();
-            Some(serde_json::json!({
-                "number": number,
-                "rect": { "x": rect.x(), "y": rect.y(), "width": rect.width(), "height": rect.height() },
-            }))
-        },
-        Anchor::Page | Anchor::Sent(_) => None,
+    if matches!(on, Marked::Selector("")) {
+        return None;
     }
+    Some(Marker { number, on })
 }
 
 /// What a page posted.

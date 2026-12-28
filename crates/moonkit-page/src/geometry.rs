@@ -1,6 +1,6 @@
 use {
     crate::{Error, Result},
-    serde::Deserialize,
+    serde::{Deserialize, Serialize},
 };
 
 /// Coordinates beyond this are not a real page.
@@ -85,7 +85,7 @@ impl Size {
 }
 
 /// A rectangle in CSS pixels, at least one pixel each way.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(try_from = "RawRect")]
 pub struct Rect {
     x: f64,
