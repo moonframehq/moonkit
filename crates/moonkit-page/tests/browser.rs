@@ -145,6 +145,7 @@ fn clicks_only_what_a_person_could() {
         <button onclick="this.dataset.hit = 1" id=c style="position:absolute;top:200px">C</button>
         <button id=d disabled>D</button>
         <button id=e onclick="this.remove()">E</button>
+        <input id=f value=mine style="position:absolute;top:205px;left:40px">
         <div style="position:absolute;top:190px;width:300px;height:60px;background:red">Cookies</div>"#;
     let click = Action::Click;
     let steps = [
@@ -156,18 +157,23 @@ fn clicks_only_what_a_person_could() {
         ("s1e5", click.clone()),
         ("s1e9", click.clone()),
         ("s2e1", click),
+        ("s1e6", fill("other")),
+        ("s1e6", Action::Press { key: Key::Enter }),
+        ("s1e6", Action::Locate),
     ];
-    let check = "[a, b, c].map((one) => one.dataset.hit || 0).join()";
+    let check = "[a, b, c].map((one) => one.dataset.hit || 0).join() + f.value";
     let (_, outcomes, hit) = act("clicks", html, &steps, check);
     let by = "div Cookies".to_owned();
     let stale = Outcome::Refused(Refusal::Stale);
     assert!(done(&outcomes[0]));
-    assert_eq!(outcomes[1], Outcome::Refused(Refusal::Covered { by }));
+    let covered = Outcome::Refused(Refusal::Covered { by });
+    assert_eq!(outcomes[1], covered);
     assert_eq!(outcomes[2], Outcome::Refused(Refusal::Disabled));
     assert!(done(&outcomes[3]), "scrolled to it");
     assert!(done(&outcomes[4]));
-    assert_eq!(outcomes[5..], [stale.clone(), stale.clone(), stale]);
-    assert_eq!(hit, "1,1,0");
+    assert_eq!(outcomes[5..8], [stale.clone(), stale.clone(), stale]);
+    assert!(outcomes[8..].iter().all(|outcome| *outcome == covered));
+    assert_eq!(hit, "1,1,0mine");
 }
 
 #[test]

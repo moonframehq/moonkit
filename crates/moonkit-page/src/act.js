@@ -54,10 +54,10 @@
     return element.dispatchEvent(new Type(name, Object.assign(init, more)));
   };
 
-  if (action.kind === "locate") return free() ? done() : covered();
+  if (!free()) return covered();
+  if (action.kind === "locate") return done();
 
   if (action.kind === "click") {
-    if (!free()) return covered();
     var down = { clientX: x, clientY: y, button: 0, buttons: 1, detail: 1 };
     var up = Object.assign({}, down, { buttons: 0 });
     var pointer = { pointerId: 1, pointerType: "mouse", isPrimary: true };

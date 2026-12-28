@@ -48,7 +48,7 @@ fn write_note(out: &mut String, number: usize, noted: &Noted<'_>) -> std::fmt::R
             quote,
         } => writeln!(
             out,
-            "\n{number}. On the selected text \"{quote}\" in <{tag}> at {}",
+            "\n{number}. On the selected text {quote:?} in <{tag}> at {}",
             code(selector)
         )?,
         Anchor::Region {
@@ -74,7 +74,7 @@ fn write_note(out: &mut String, number: usize, noted: &Noted<'_>) -> std::fmt::R
                     code(&covered.selector)
                 )?;
                 if !covered.text.is_empty() {
-                    write!(out, " \"{}\"", covered.text)?;
+                    write!(out, " {:?}", covered.text)?;
                 }
                 out.push('\n');
             }
@@ -84,7 +84,7 @@ fn write_note(out: &mut String, number: usize, noted: &Noted<'_>) -> std::fmt::R
         Anchor::Sent { summary, data } => {
             write!(out, "\n{number}. The page sent a result")?;
             if !summary.is_empty() {
-                write!(out, ": \"{summary}\"")?;
+                write!(out, ": {summary:?}")?;
             }
             out.push('\n');
             fenced(out, "Data", "json", data)?;
@@ -99,11 +99,12 @@ fn write_note(out: &mut String, number: usize, noted: &Noted<'_>) -> std::fmt::R
     Ok(())
 }
 
+/// Escaped, so the page's words can't end their own quotes.
 fn quoted(out: &mut String, text: &str) -> std::fmt::Result {
     if text.is_empty() {
         return Ok(());
     }
-    writeln!(out, "   Text: \"{text}\"")
+    writeln!(out, "   Text: {text:?}")
 }
 
 fn fenced(out: &mut String, title: &str, language: &str, text: &str) -> std::fmt::Result {
