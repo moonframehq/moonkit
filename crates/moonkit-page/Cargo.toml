@@ -1,0 +1,18 @@
+[package]
+description            = "A web page a person and an agent share: reading it, acting in it, and notes on it, for any web engine"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonkit-page"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace                = true
+serde_json.workspace           = true
+thiserror.workspace            = true
+unicode-segmentation.workspace = true
