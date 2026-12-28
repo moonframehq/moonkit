@@ -103,7 +103,11 @@ impl Span {
         let start = start_of(now, range.bucket(), utc_offset_ms);
         Self {
             range,
-            since: UnixMillis(start.0 - (range.points() - 1) * range.bucket().millis()),
+            since: UnixMillis(
+                start
+                    .0
+                    .saturating_sub((range.points() - 1) * range.bucket().millis()),
+            ),
             until: now,
             utc_offset_ms,
         }
@@ -115,8 +119,13 @@ impl Span {
     pub fn previous(&self) -> Self {
         let length = self.range.points() * self.range.bucket().millis();
         Self {
-            since: UnixMillis(self.since.0 - length),
-            until: UnixMillis((self.until.0 - length).min(self.since.0 - 1)),
+            since: UnixMillis(self.since.0.saturating_sub(length)),
+            until: UnixMillis(
+                self.until
+                    .0
+                    .saturating_sub(length)
+                    .min(self.since.0.saturating_sub(1)),
+            ),
             ..*self
         }
     }
@@ -143,7 +152,11 @@ impl Span {
     }
 }
 
+/// Stops at the first and last times there are, since a time read from a
+/// damaged log can be any number.
 fn start_of(at: UnixMillis, bucket: Bucket, utc_offset_ms: i64) -> UnixMillis {
     let step = bucket.millis();
-    UnixMillis((at.0 + utc_offset_ms).div_euclid(step) * step - utc_offset_ms)
+    let local = at.0.saturating_add(utc_offset_ms);
+    let start = local.div_euclid(step).saturating_mul(step);
+    UnixMillis(start.saturating_sub(utc_offset_ms))
 }

@@ -185,7 +185,7 @@ impl Summary {
         let first = span.bucket_of(span.since());
         let mut series: Vec<Point> = (0..span.range().points())
             .map(|index| Point {
-                start: UnixMillis(first.0 + index * step),
+                start: UnixMillis(first.0.saturating_add(index * step)),
                 agents: Vec::new(),
             })
             .collect();
@@ -196,7 +196,7 @@ impl Summary {
         for row in rows {
             let cost = priced(&row.model, row.speed, &row.tokens);
             let (tokens, total) = (row.tokens.processed(), cost.cost.total());
-            let index = (row.at.0 - first.0).div_euclid(step);
+            let index = row.at.0.saturating_sub(first.0).div_euclid(step);
             if let Some(point) = usize::try_from(index).ok().and_then(|i| series.get_mut(i)) {
                 match point.agents.iter_mut().find(|a| a.agent == row.agent) {
                     Some(entry) => {

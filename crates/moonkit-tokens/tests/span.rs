@@ -1,6 +1,6 @@
 //! Which times a summary covers, and where its points start.
 
-use moonkit_tokens::{Error, Range, Span, UnixMillis};
+use moonkit_tokens::{Error, Range, Row, Span, Summary, Totals, UnixMillis};
 
 const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
@@ -39,4 +39,24 @@ fn a_range_reads_back_from_its_name() {
         assert_eq!(saved, format!("\"{}\"", range.as_str()));
     }
     assert_eq!("6h".parse::<Range>(), Err(Error::Range("6h".to_owned())));
+}
+
+/// Times come from logs, which can be damaged or hostile.
+#[test]
+fn a_time_at_either_end_of_what_a_number_holds_is_no_panic() {
+    let ends = [UnixMillis(i64::MIN), UnixMillis(0), UnixMillis(i64::MAX)];
+    for range in Range::ALL {
+        for offset in [-14 * HOUR, 0, 14 * HOUR] {
+            for now in ends {
+                let span = Span::ending(range, now, offset);
+                let rows = ends.map(|at| Row {
+                    at,
+                    ..Row::default()
+                });
+                let summary = Summary::fold(&span, &rows, Totals::default(), Vec::new());
+                assert_eq!(summary.series.len() as i64, range.points());
+                assert!(span.previous().since() <= span.since());
+            }
+        }
+    }
 }
