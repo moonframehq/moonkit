@@ -542,12 +542,16 @@ fn what_is_in_closed_details_cannot_be_used() {
 #[ignore = "needs a browser"]
 fn a_list_is_named_without_its_options() {
     let html = "<label>Size <select><option>Small<option>Large</select> of shirt</label>
-        <label>Sign in with <span><select><option>Password<option>Email</select></span></label>";
+        <label>Sign in with <span><select><option>Password<option>Email</select></span></label>
+        <label>Color <b hidden>Old name</b><i style='visibility:hidden'>Older</i><select><option>Red</select></label>
+        <label for=month style='display:none'>Card number</label><select id=month><option>4111</select>";
     let (snapshot, ..) = act("list-name", html, &[], "0");
     let lines: Vec<String> = snapshot.elements.iter().map(ToString::to_string).collect();
     assert_eq!(lines, [
         r#"[s1e1] combobox "Size of shirt" = "Small""#,
         r#"[s1e2] combobox "Sign in with" = "Password""#,
+        r#"[s1e3] combobox "Color" = "Red""#,
+        r#"[s1e4] combobox "Card number" = (hidden)"#,
     ]);
 }
 

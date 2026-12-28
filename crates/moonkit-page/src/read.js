@@ -71,27 +71,11 @@
     }
     return "";
   };
-  // innerText leaves out shadow roots, and answers with all the text of an
-  // element that is not drawn.
-  var drawn = function (element) {
-    for (; element; element = element.parentElement || element.getRootNode().host) {
-      if (getComputedStyle(element).display !== "contents") return element.getClientRects().length > 0;
-    }
-    return false;
-  };
-  var textIn = function (node) {
-    if (node.nodeType === 3) {
-      var around = node.parentElement || node.getRootNode().host;
-      return getComputedStyle(around).visibility === "visible" ? node.data : "";
-    }
-    if (node.nodeType !== 1 || !drawn(node)) return "";
-    if (getComputedStyle(node).display !== "contents") return node.innerText || "";
-    return Array.from(node.childNodes).map(textIn).join("\n");
-  };
+  // innerText leaves out shadow roots.
   var text = document.body ? document.body.innerText : "";
   shadows.forEach(function (host) {
-    if (text.length > longest || !drawn(host)) return;
-    text += "\n" + Array.from(host.shadowRoot.childNodes).map(textIn).join("\n");
+    if (text.length > longest || !fields.drawn(host)) return;
+    text += "\n" + Array.from(host.shadowRoot.childNodes).map(function (one) { return fields.textIn(one); }).join("\n");
   });
   // A secret is never read, only that there is one.
   var valueOf = function (element) {

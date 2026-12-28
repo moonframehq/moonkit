@@ -1,14 +1,25 @@
-// What the page says of a field, and whether what it holds is a secret, for the
-// scripts that read fields.
+// What shows of an element, what the page says of a field, and whether what it
+// holds is a secret, for the scripts that read them.
 (function () {
   "use strict";
-  // Without the field's own words: a list in its label would add every option.
-  var around = function (node, field) {
-    if (node === field) return "";
-    if (node.nodeType === 3) return node.data;
-    if (node.nodeType !== 1) return "";
-    if (!node.contains(field)) return node.innerText || "";
-    return Array.from(node.childNodes).map(function (one) { return around(one, field); }).join(" ");
+  var drawn = function (element) {
+    for (; element; element = element.parentElement || element.getRootNode().host) {
+      if (getComputedStyle(element).display !== "contents") return element.getClientRects().length > 0;
+    }
+    return false;
+  };
+  // What shows of a node, but for `without` in it. innerText answers with all
+  // the text of an element that is not drawn.
+  var textIn = function (node, without) {
+    if (node === without) return "";
+    if (node.nodeType === 3) {
+      var around = node.parentElement || node.getRootNode().host;
+      return getComputedStyle(around).visibility === "visible" ? node.data : "";
+    }
+    if (node.nodeType !== 1 || !drawn(node)) return "";
+    var whole = getComputedStyle(node).display !== "contents" && !(without && node.contains(without));
+    if (whole) return node.innerText || "";
+    return Array.from(node.childNodes).map(function (one) { return textIn(one, without); }).join("\n");
   };
   // By the elements `aria-labelledby` names.
   var named = function (element) {
@@ -17,10 +28,10 @@
       return label ? label.textContent : "";
     }).join(" ");
   };
-  // By its `label` elements.
+  // By its `label` elements. A list in its label would add every option.
   var labelled = function (element) {
     return Array.from(element.labels || []).map(function (label) {
-      return element.localName === "select" ? around(label, element) : label.innerText;
+      return element.localName === "select" && label.contains(element) ? textIn(label, element) : label.innerText;
     }).join(" ");
   };
   // It is the best that can be told: a page can name a field as it likes.
@@ -43,5 +54,5 @@
       "(csrf|xsrf)", "\\b(secret|token)\\b", "(api|private|access) ?key",
     ].join("|")).test(words);
   };
-  return { named: named, labelled: labelled, secret: secret };
+  return { drawn: drawn, textIn: textIn, named: named, labelled: labelled, secret: secret };
 })()
