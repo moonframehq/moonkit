@@ -11,8 +11,14 @@
   if (previous && typeof previous.disarm === "function") {
     try { previous.disarm(); } catch (_) {}
   }
+  // Half an emoji, left by a cut or by the page, is not text JSON can carry.
+  var json = function (value) {
+    return JSON.stringify(value, function (_, one) {
+      return typeof one === "string" ? one.replace(/[\ud800-\udfff]/gu, "") : one;
+    });
+  };
   var post = function (message) {
-    try { window.ipc.postMessage(JSON.stringify(message)); } catch (_) {}
+    try { window.ipc.postMessage(json(message)); } catch (_) {}
   };
 
   var host = document.createElement("div");

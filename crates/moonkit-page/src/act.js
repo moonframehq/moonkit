@@ -2,63 +2,74 @@
 // is gone, hidden, disabled or under something else is left alone.
 (function (snapshot, number, action) {
   "use strict";
-  var refuse = function (why, by) { return JSON.stringify({ refused: { why: why, by: by } }); };
+  // Half an emoji, left by a cut or by the page, is not text JSON can carry.
+  var json = function (value) {
+    return JSON.stringify(value, function (_, one) {
+      return typeof one === "string" ? one.replace(/[\ud800-\udfff]/gu, "") : one;
+    });
+  };
+  var refuse = function (why, by) { return json({ refused: { why: why, by: by } }); };
   var state = window.__moonkitPage;
   var element = state && state.snapshot === snapshot ? state.elements[number - 1] : null;
   if (!element || !element.isConnected) return refuse("stale");
 
-  var rectOf = function () { return element.getBoundingClientRect(); };
-  var rect = rectOf();
-  if (rect.width < 1 || rect.height < 1 || getComputedStyle(element).visibility !== "visible") return refuse("hidden");
-  if (element.matches(":disabled") || element.getAttribute("aria-disabled") === "true") return refuse("disabled");
-  if (rect.top < 0 || rect.left < 0 || rect.bottom > window.innerHeight || rect.right > window.innerWidth) {
-    element.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
-    rect = rectOf();
-  }
-
-  var visible = {
-    left: Math.max(0, rect.left), top: Math.max(0, rect.top),
-    right: Math.min(window.innerWidth, rect.right), bottom: Math.min(window.innerHeight, rect.bottom),
-  };
-  if (visible.right - visible.left < 1 || visible.bottom - visible.top < 1) return refuse("hidden");
-  var x = (visible.left + visible.right) / 2;
-  var y = (visible.top + visible.bottom) / 2;
-  var done = function () {
-    return JSON.stringify({
-      done: { x: visible.left, y: visible.top, width: visible.right - visible.left, height: visible.bottom - visible.top },
-    });
-  };
-  // The element a click there reaches, inside open shadow roots too.
-  var reached = document.elementFromPoint(x, y);
-  while (reached && reached.shadowRoot) {
-    var inner = reached.shadowRoot.elementFromPoint(x, y);
-    if (!inner || inner === reached) break;
-    reached = inner;
-  }
   var holds = function (outer, node) {
     for (; node; node = node.parentNode || node.host) if (node === outer) return true;
     return false;
   };
-  var free = function () {
-    if (!reached) return false;
-    if (holds(element, reached)) return true;
+  // Where it shows in the window, and what a click in the middle of that
+  // reaches, inside open shadow roots too. Null when none of it shows.
+  var look = function () {
+    var rect = element.getBoundingClientRect();
+    var left = Math.max(0, rect.left);
+    var top = Math.max(0, rect.top);
+    var width = Math.min(window.innerWidth, rect.right) - left;
+    var height = Math.min(window.innerHeight, rect.bottom) - top;
+    if (width < 1 || height < 1) return null;
+    var x = left + width / 2;
+    var y = top + height / 2;
+    var reached = document.elementFromPoint(x, y);
+    while (reached && reached.shadowRoot) {
+      var inner = reached.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === reached) break;
+      reached = inner;
+    }
     // A label's click reaches its field.
-    return Array.from(element.labels || []).some(function (label) { return holds(label, reached); });
+    var free = !!reached && [element].concat(Array.from(element.labels || [])).some(function (one) {
+      return holds(one, reached);
+    });
+    return {
+      rect: { x: left, y: top, width: width, height: height },
+      x: x, y: y, reached: reached, free: free,
+      whole: rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight && rect.right <= window.innerWidth,
+    };
   };
-  var covered = function () {
-    var by = reached ? reached.localName + " " + String(reached.innerText || "").trim().slice(0, 80) : "";
-    return refuse("covered", by);
-  };
+
+  var size = element.getBoundingClientRect();
+  if (size.width < 1 || size.height < 1 || getComputedStyle(element).visibility !== "visible") return refuse("hidden");
+  if (element.matches(":disabled") || element.getAttribute("aria-disabled") === "true") return refuse("disabled");
+  var spot = look();
+  // In the window it can still be scrolled out of a panel, or be under a
+  // header that stays: the middle of both is where it is most likely free.
+  if (!spot || !spot.whole || !spot.free) {
+    element.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
+    spot = look();
+  }
+  if (!spot) return refuse("hidden");
+  if (!spot.free) {
+    var by = spot.reached;
+    return refuse("covered", by ? by.localName + " " + String(by.innerText || "").trim().slice(0, 80) : "");
+  }
+  var done = function () { return json({ done: spot.rect }); };
   var fire = function (Type, name, more) {
     var init = { bubbles: true, cancelable: true, composed: true, view: window };
     return element.dispatchEvent(new Type(name, Object.assign(init, more)));
   };
 
-  if (!free()) return covered();
   if (action.kind === "locate") return done();
 
   if (action.kind === "click") {
-    var down = { clientX: x, clientY: y, button: 0, buttons: 1, detail: 1 };
+    var down = { clientX: spot.x, clientY: spot.y, button: 0, buttons: 1, detail: 1 };
     var up = Object.assign({}, down, { buttons: 0 });
     var pointer = { pointerId: 1, pointerType: "mouse", isPrimary: true };
     var pressed = fire(PointerEvent, "pointerdown", Object.assign({}, down, pointer));
@@ -68,6 +79,13 @@
     fire(MouseEvent, "click", up);
     return done();
   }
+
+  // A field that cannot read a text empties itself, or takes another value.
+  var took = function (type, text, now) {
+    if (type === "color") return now.toLowerCase() === text.toLowerCase();
+    if (type === "range") return text.trim() !== "" && Number(now) === Number(text);
+    return now !== "" || text === "";
+  };
 
   if (action.kind === "fill") {
     var tag = element.localName;
@@ -84,7 +102,13 @@
       // The prototype's own setter: a framework that watches the field's
       // value hears the change as one a person made.
       var proto = tag === "textarea" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      Object.getOwnPropertyDescriptor(proto, "value").set.call(element, action.text);
+      var value = Object.getOwnPropertyDescriptor(proto, "value");
+      var before = value.get.call(element);
+      value.set.call(element, action.text);
+      if (!took(element.type, action.text, value.get.call(element))) {
+        value.set.call(element, before);
+        return refuse("invalid_value");
+      }
     } else if (element.isContentEditable) {
       element.focus({ preventScroll: true });
       getSelection().selectAllChildren(element);
@@ -105,11 +129,16 @@
     var allowed = fire(KeyboardEvent, "keydown", key);
     // A script's key press does nothing by itself: Enter is given what it does.
     if (allowed && action.key === "Enter") {
+      var form = element.form;
       if (/^(a|button|summary)$/.test(element.localName)) element.click();
-      else if (element.localName === "input" && element.form) {
-        var send = element.form.querySelector("button:not([type]), [type=submit], [type=image]");
-        if (!send) element.form.requestSubmit();
-        else if (!send.disabled) send.click();
+      else if (element.localName === "input" && /^(submit|button|reset|image|file|color)$/.test(element.type)) element.click();
+      else if (element.localName === "input" && form) {
+        // The form's own first button, which can stand outside it.
+        var send = Array.from(form.getRootNode().querySelectorAll("button, input")).find(function (one) {
+          return one.form === form && /^(submit|image)$/.test(one.type);
+        });
+        if (!send) form.requestSubmit();
+        else if (!send.matches(":disabled")) send.click();
       }
     }
     fire(KeyboardEvent, "keyup", key);

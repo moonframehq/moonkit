@@ -124,6 +124,18 @@ fn a_refusal_says_why() {
     assert_eq!(outcome, Outcome::Refused(Refusal::Covered { by }));
 }
 
+#[test]
+fn a_field_that_does_not_take_the_text_says_so() {
+    let id: ElementId = "s1e1".parse().unwrap();
+    let outcome = Action::Fill {
+        text: "1,000".to_owned(),
+    }
+    .on(id)
+    .read(r#"{"refused":{"why":"invalid_value"}}"#)
+    .unwrap();
+    assert_eq!(outcome, Outcome::Refused(Refusal::InvalidValue));
+}
+
 /// A page that answers later, as an engine does.
 #[derive(Default)]
 struct Fake {

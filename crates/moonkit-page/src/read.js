@@ -16,6 +16,12 @@
   };
   var secrets = /(^|\s)(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp\S*)(\s|$)/;
 
+  // Half an emoji, left by a cut or by the page, is not text JSON can carry.
+  var json = function (value) {
+    return JSON.stringify(value, function (_, one) {
+      return typeof one === "string" ? one.replace(/[\ud800-\udfff]/gu, "") : one;
+    });
+  };
   var cut = function (text, limit) {
     return String(text === null || text === undefined ? "" : text).slice(0, limit);
   };
@@ -122,7 +128,7 @@
   window.__moonkitPage = { snapshot: snapshot, elements: kept.map(function (one) { return one.element; }) };
 
   var page = document.scrollingElement || document.documentElement;
-  return JSON.stringify({
+  return json({
     title: cut(document.title, 1000),
     url: cut(location.href, 8000),
     text: cut(text, longest),

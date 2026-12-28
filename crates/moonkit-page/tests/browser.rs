@@ -321,3 +321,140 @@ fn picks_scrolls_and_leaves_no_trace() {
         "the page was not clicked, and only head and body are left"
     );
 }
+
+#[test]
+#[ignore = "needs a browser"]
+fn an_emoji_where_text_is_cut_does_not_lose_the_answer() {
+    // The page's text is cut at 8000 UTF-16 units, a name at 400, and what
+    // covers an element at 80: each falls in the middle of an emoji here.
+    let html = r#"<style>body { margin: 0 }</style><p id=long></p><button id=named>Named</button>
+        <button id=under style="position:absolute;top:0;left:0">Under</button>
+        <div id=over style="position:absolute;top:0;left:0;width:790px;height:300px;overflow:hidden"></div>
+        <script>
+          named.setAttribute('aria-label', 'n'.repeat(399) + '\u{1f525}');
+          over.textContent = 'o'.repeat(79) + '\u{1f525}';
+          long.textContent = 'x'.repeat(7999) + '\u{1f525}';
+          document.title = 'Lone \ud83d half';
+        </script>"#;
+    // The browser prints nothing of a page that still holds half an emoji.
+    let clear = "document.title = ''";
+    let (snapshot, outcomes, _) = act("emoji", html, &[("s1e2", Action::Locate)], clear);
+    assert_eq!(snapshot.title, "Lone half");
+    assert!(snapshot.text.starts_with("xxx"));
+    assert!(snapshot.elements[0].name.starts_with("nnn"));
+    let by = format!("div {}", "o".repeat(79));
+    assert_eq!(outcomes[0], Outcome::Refused(Refusal::Covered { by }));
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_pick_with_an_emoji_where_it_is_cut_is_reported() {
+    let start = format!(
+        "window.posted = []; window.ipc = {{ postMessage: (m) => posted.push(m) }}; {}",
+        picker::start([])
+    );
+    // The text is cut at 400 UTF-16 units and the HTML at 2000, each in the
+    // middle of an emoji.
+    let pick = "(() => { const b = document.querySelector('button');
+        b.textContent = 'x'.repeat(399) + '\u{1f525}'.repeat(2000);
+        const at = { bubbles: true, cancelable: true, clientX: 15, clientY: 15 };
+        for (const n of ['mousedown', 'mouseup', 'click']) b.dispatchEvent(new MouseEvent(n, at)); return posted[0]; })()";
+    let html = "<button style='width:99px;height:100px;overflow:hidden'></button>";
+    let answers = run("emoji-pick", html, &[&start, pick]);
+    let report = picker::Report::parse(&answers[1]);
+    assert!(
+        matches!(report, Some(picker::Report::Picked { .. })),
+        "{report:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn enter_presses_the_button_it_is_on() {
+    let html = r#"
+        <form id=one>
+          <input type=submit value=Delete><input type=submit value=Save>
+          <input type=button value=Preview><input aria-label=Name></form>
+        <button form=two>Linked</button>
+        <form id=two><input aria-label=Other><input type=submit value=Later></form>
+        <form id=three><input aria-label=Third><input type=image alt=Go width=20 height=20><button>Last</button></form>
+        <script>
+          const heard = [];
+          document.addEventListener('click', (e) => heard.push(e.target.value || e.target.alt || e.target.innerText));
+          document.addEventListener('submit', (e) => { e.preventDefault(); heard.push('sent ' + e.target.id); });
+        </script>"#;
+    let enter = Action::Press { key: Key::Enter };
+    let steps = ["s1e2", "s1e3", "s1e4", "s1e6", "s1e8"].map(|on| (on, enter.clone()));
+    let (_, outcomes, heard) = act("enter", html, &steps, "JSON.stringify(heard)");
+    assert!(outcomes.iter().all(done), "{outcomes:?}");
+    assert_eq!(
+        heard,
+        r#"["Save","sent one","Preview","Delete","sent one","Linked","sent two","Go","sent three"]"#
+    );
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn scrolls_to_what_a_panel_or_a_header_hides() {
+    let html = r#"<style>body { margin: 0 }</style>
+        <div style="position:fixed;top:0;left:0;width:100%;height:60px;background:red">Header</div>
+        <div style="height:300px"></div>
+        <button onclick="this.dataset.hit = 1" id=under>Under the header</button>
+        <div style="height:150px;width:300px;overflow:auto">
+          <div style="height:400px"></div><button onclick="this.dataset.hit = 1" id=item>Item</button></div>
+        <div style="height:3000px"></div>
+        <script>scrollTo(0, 290)</script>"#;
+    let steps = [("s1e2", Action::Click), ("s1e1", Action::Locate)];
+    let check = "scrollTo(0, 290); [item.dataset.hit, under.getBoundingClientRect().top].join()";
+    let (_, outcomes, hit) = act("panels", html, &steps, check);
+    assert!(outcomes.iter().all(done), "{outcomes:?}");
+    assert_eq!(hit, "1,10", "the header is over it where the page was");
+
+    let (_, outcomes, hit) = act(
+        "header",
+        html,
+        &[("s1e1", Action::Click)],
+        "under.dataset.hit",
+    );
+    assert!(outcomes.iter().all(done), "{outcomes:?}");
+    assert_eq!(hit, "1");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_field_keeps_what_it_holds_when_it_does_not_take_the_text() {
+    let html = r#"
+        <input type=number value=5><input type=date value=2026-01-02>
+        <input type=color value=#112233><input type=range value=30>
+        <script>
+          const heard = [];
+          document.addEventListener('input', (e) => heard.push(e.target.type));
+        </script>"#;
+    let steps = [
+        ("s1e1", fill("1,000")),
+        ("s1e2", fill("Jan 3 2026")),
+        ("s1e3", fill("reddish")),
+        ("s1e4", fill("200")),
+    ];
+    let check = "JSON.stringify([Array.from(document.querySelectorAll('input'), (one) => one.value), heard])";
+    let (_, outcomes, held) = act("refused-values", html, &steps, check);
+    let invalid = Outcome::Refused(Refusal::InvalidValue);
+    assert!(
+        outcomes.iter().all(|outcome| *outcome == invalid),
+        "{outcomes:?}"
+    );
+    assert_eq!(held, r##"[["5","2026-01-02","#112233","30"],[]]"##);
+
+    let steps = [
+        ("s1e1", fill("1000")),
+        ("s1e2", fill("")),
+        ("s1e3", fill("#AABBCC")),
+        ("s1e4", fill("40")),
+    ];
+    let (_, outcomes, held) = act("taken-values", html, &steps, check);
+    assert!(outcomes.iter().all(done), "{outcomes:?}");
+    assert_eq!(
+        held,
+        r##"[["1000","","#aabbcc","40"],["number","date","color","range"]]"##
+    );
+}

@@ -65,7 +65,8 @@ pub enum Outcome {
     /// It was done, to what shows here in the viewport. Whether the page did
     /// anything with it is seen by reading it again.
     Done(Rect),
-    /// Nothing was done.
+    /// The page's content is as it was, though the element may have been
+    /// scrolled to or focused.
     Refused(Refusal),
 }
 
@@ -82,6 +83,9 @@ pub enum Refusal {
     },
     NotEditable,
     NoSuchOption,
+    /// The field holds only what it can read, such as a number or a date, and
+    /// this is not that. It keeps what it held.
+    InvalidValue,
 }
 
 /// The sentence an agent reads.
@@ -94,6 +98,10 @@ impl fmt::Display for Refusal {
             Self::Covered { by } => write!(f, "something else is over the element: {by:?}"),
             Self::NotEditable => f.write_str("the element takes no text"),
             Self::NoSuchOption => f.write_str("the list has no such option"),
+            Self::InvalidValue => f.write_str(
+                "the field does not take that value: write a number as 1000.5, a date as \
+                 2026-01-31, a time as 09:30 and a color as #1a2b3c, within the field's limits",
+            ),
         }
     }
 }
@@ -121,6 +129,7 @@ enum Why {
     Covered,
     NotEditable,
     NoOption,
+    InvalidValue,
 }
 
 impl From<Raw> for Outcome {
@@ -138,6 +147,7 @@ impl From<Raw> for Outcome {
             },
             Why::NotEditable => Refusal::NotEditable,
             Why::NoOption => Refusal::NoSuchOption,
+            Why::InvalidValue => Refusal::InvalidValue,
         })
     }
 }
