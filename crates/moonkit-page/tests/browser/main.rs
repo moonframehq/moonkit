@@ -2,14 +2,16 @@
 //! `MOONKIT_BROWSER=/path/to/chrome cargo test -p moonkit-page -- --ignored`.
 //!
 //! Each test's page runs the calls itself and writes their answers down, which
-//! the browser prints with `--dump-dom`.
+//! the browser prints with `--dump-dom`. The picker's take a real mouse, in
+//! `picker.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod devtools;
+mod picker;
+
 use {
-    moonkit_page::{
-        Action, ElementId, Key, Outcome, Reader, Refusal, Snapshot, Value, picker, scroll_by,
-    },
+    moonkit_page::{Action, ElementId, Key, Outcome, Reader, Refusal, Snapshot, Value, scroll_by},
     std::{fs, path::PathBuf, process::Command},
 };
 
@@ -75,10 +77,11 @@ fn act(
     actions: &[(&str, Action)],
     check: &str,
 ) -> (Snapshot, Vec<Outcome>, String) {
-    let read = Reader::default().read();
+    let mut reader = Reader::default();
+    let read = reader.read();
     let calls: Vec<_> = actions
         .iter()
-        .map(|(on, action)| action.on(id(on)))
+        .map(|(on, action)| action.on(&reader, id(on)))
         .collect();
     let mut scripts = vec![read.script()];
     scripts.extend(calls.iter().map(moonkit_page::Call::script));
@@ -257,73 +260,6 @@ fn reads_the_text_in_shadow_roots() {
 
 #[test]
 #[ignore = "needs a browser"]
-fn a_picked_selector_finds_its_element() {
-    let ids = [
-        "go",
-        "1st",
-        "-",
-        ":r1:",
-        "a\u{a0}b",
-        "a  b ",
-        "\u{e9}t\u{e9}",
-        "x\u{200b}\u{1f525}",
-        "a\\\"b",
-    ];
-    let pick = "(() => { const b = document.body.firstElementChild; b.id = ID; posted.length = 0;
-        const at = { bubbles: true, cancelable: true, clientX: 15, clientY: 15 };
-        for (const n of ['mousedown', 'mouseup', 'click']) b.dispatchEvent(new MouseEvent(n, at)); return posted[0]; })()";
-    let start = format!(
-        "window.posted = []; window.ipc = {{ postMessage: (m) => posted.push(m) }}; {}",
-        picker::start([])
-    );
-    let picks = ids.map(|id| {
-        let id = serde_json::to_string(id).unwrap();
-        let found = "((m) => m && document.querySelector(JSON.parse(m).target.selector) === document.body.firstElementChild ? m : 'lost: ' + m)";
-        format!("{found}({})", pick.replace("ID", &id))
-    });
-    let mut scripts = vec![start.as_str()];
-    scripts.extend(picks.iter().map(String::as_str));
-    for (id, answer) in ids
-        .iter()
-        .zip(&run("selectors", "<button>Go</button>", &scripts)[1..])
-    {
-        assert!(picker::Report::parse(answer).is_some(), "{id:?}: {answer}");
-        assert!(answer.contains('#'), "{id:?} is used: {answer}");
-    }
-}
-
-#[test]
-#[ignore = "needs a browser"]
-fn picks_scrolls_and_leaves_no_trace() {
-    let html = "<button id=go onclick=\"document.title = 'clicked'\">Go</button><div style=height:3000px></div>";
-    let start = format!(
-        "window.posted = []; window.ipc = {{ postMessage: (m) => posted.push(m) }}; {}",
-        picker::start([])
-    );
-    let press = "(() => { const r = go.getBoundingClientRect(); const at = { bubbles: true, cancelable: true, clientX: r.x + 5, clientY: r.y + 5 }; \
-                 for (const n of ['mousedown', 'mouseup', 'click']) go.dispatchEvent(new MouseEvent(n, at)); return posted[0]; })()";
-    let scroll = scroll_by(0, 250);
-    let answers = run("picks", html, &[
-        &start,
-        press,
-        picker::stop(),
-        scroll.script(),
-        "document.title + document.documentElement.children.length",
-    ]);
-    let Some(picker::Report::Picked { anchor, shot }) = picker::Report::parse(&answers[1]) else {
-        panic!("not a pick: {}", answers[1]);
-    };
-    assert!(shot.is_some());
-    assert!(matches!(anchor, moonkit_page::Anchor::Element(on) if on.selector() == "#go"));
-    assert_eq!(scroll.read(&answers[3]).unwrap().y(), 250.);
-    assert_eq!(
-        answers[4], "Test2",
-        "the page was not clicked, and only head and body are left"
-    );
-}
-
-#[test]
-#[ignore = "needs a browser"]
 fn an_emoji_where_text_is_cut_does_not_lose_the_answer() {
     // The page's text is cut at 8000 UTF-16 units, a name at 400, and what
     // covers an element at 80: each falls in the middle of an emoji here.
@@ -342,30 +278,8 @@ fn an_emoji_where_text_is_cut_does_not_lose_the_answer() {
     assert_eq!(snapshot.title, "Lone half");
     assert!(snapshot.text.starts_with("xxx"));
     assert!(snapshot.elements[0].name.starts_with("nnn"));
-    let by = format!("div {}", "o".repeat(79));
+    let by = format!("div {}\u{2026}", "o".repeat(79));
     assert_eq!(outcomes[0], Outcome::Refused(Refusal::Covered { by }));
-}
-
-#[test]
-#[ignore = "needs a browser"]
-fn a_pick_with_an_emoji_where_it_is_cut_is_reported() {
-    let start = format!(
-        "window.posted = []; window.ipc = {{ postMessage: (m) => posted.push(m) }}; {}",
-        picker::start([])
-    );
-    // The text is cut at 400 UTF-16 units and the HTML at 2000, each in the
-    // middle of an emoji.
-    let pick = "(() => { const b = document.querySelector('button');
-        b.textContent = 'x'.repeat(399) + '\u{1f525}'.repeat(2000);
-        const at = { bubbles: true, cancelable: true, clientX: 15, clientY: 15 };
-        for (const n of ['mousedown', 'mouseup', 'click']) b.dispatchEvent(new MouseEvent(n, at)); return posted[0]; })()";
-    let html = "<button style='width:99px;height:100px;overflow:hidden'></button>";
-    let answers = run("emoji-pick", html, &[&start, pick]);
-    let report = picker::Report::parse(&answers[1]);
-    assert!(
-        matches!(report, Some(picker::Report::Picked { .. })),
-        "{report:?}"
-    );
 }
 
 #[test]
@@ -457,4 +371,115 @@ fn a_field_keeps_what_it_holds_when_it_does_not_take_the_text() {
         held,
         r##"[["1000","","#aabbcc","40"],["number","date","color","range"]]"##
     );
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn scrolls_by_what_it_is_told() {
+    let scroll = scroll_by(0, 250);
+    let answers = run("scrolls", "<div style=height:3000px></div>", &[
+        scroll.script()
+    ]);
+    assert_eq!(scroll.read(&answers[0]).unwrap().y(), 250.);
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_secret_stays_one_when_the_page_shows_it() {
+    let html = r#"
+        <input type=password autocomplete=off value=hunter2 id=field aria-label=Mine>
+        <button onclick="field.type = 'text'">Show</button>
+        <input name=cardNumber value=4111><label>Security code <input value=987></label>
+        <input id=otp value=123456><input aria-label="API key" value=sk-1>
+        <input aria-label="Discard notes" value=plain>"#;
+    let mut reader = Reader::default();
+    let first = reader.read();
+    let show = Action::Click.on(&reader, id("s1e2"));
+    let second = reader.read();
+    let answers = run("shown-secret", html, &[
+        first.script(),
+        show.script(),
+        "field.type",
+        second.script(),
+    ]);
+    assert_eq!(answers[2], "text", "the page shows it");
+    let snapshot = second.read(&answers[3]).unwrap();
+    let values: Vec<_> = snapshot
+        .elements
+        .iter()
+        .filter_map(|element| element.value.clone())
+        .collect();
+    let mut expected = vec![Value::Secret; 5];
+    expected.push(Value::Shown("plain".to_owned()));
+    assert_eq!(values, expected);
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_frame_in_a_button_does_not_get_its_click() {
+    let html = r#"
+        <button aria-label=Continue style="width:200px;height:100px;padding:0">
+          <iframe srcdoc="<button>Authorize</button>" style="width:200px;height:100px;border:0"></iframe></button>
+        <button aria-label=Fine style="width:200px;height:100px"><b>Fine</b></button>"#;
+    let steps = [
+        ("s1e1", Action::Locate),
+        ("s1e1", Action::Click),
+        ("s1e2", Action::Locate),
+    ];
+    let (_, outcomes, _) = act("frames", html, &steps, "0");
+    let by = "iframe".to_owned();
+    let covered = Outcome::Refused(Refusal::Covered { by });
+    assert_eq!(outcomes[..2], [covered.clone(), covered]);
+    assert!(done(&outcomes[2]));
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_page_cannot_pass_for_the_one_that_was_read() {
+    let mut reader = Reader::default();
+    let _ = reader.read();
+    let fill = fill("private").on(&reader, id("s1e1"));
+    // It can guess the number, and what a reader of its own would say.
+    let other = Reader::default().read();
+    let fake = "window.__moonkitPage = { snapshot: 1, elements: [field] }; 0";
+    let answers = run("fakes", "<input id=field>", &[
+        fake,
+        fill.script(),
+        other.script(),
+        fill.script(),
+        "field.value",
+    ]);
+    let stale = r#"{"refused":{"why":"stale"}}"#;
+    assert_eq!(answers[1], stale);
+    assert_eq!(answers[3], stale, "nor is another reader's snapshot");
+    assert_eq!(answers[4], "");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn long_text_says_it_was_cut() {
+    // Cleaning takes the double spaces, so what is left is under the limit.
+    let html = "<pre id=long></pre><div id=host></div><input id=field aria-label=Long>
+        <script>
+          long.textContent = 'word  '.repeat(4000);
+          field.value = 'x'.repeat(500);
+        </script>";
+    let (snapshot, ..) = act("long", html, &[], "0");
+    assert!(snapshot.text.chars().count() < 8000);
+    assert!(snapshot.text.ends_with('\u{2026}'));
+    assert!(
+        matches!(&snapshot.elements[0].value, Some(Value::Shown(text)) if text.ends_with('\u{2026}'))
+    );
+
+    // Text that just fills the limit, and more in a shadow root.
+    let html = "<pre id=long></pre><div id=host></div>
+        <script>
+          long.textContent = 'x'.repeat(8000);
+          host.attachShadow({ mode: 'open' }).innerHTML = '<p>More</p>';
+        </script>";
+    let (snapshot, ..) = act("long-shadow", html, &[], "0");
+    assert!(snapshot.text.ends_with("x\u{2026}"));
+
+    let (snapshot, ..) = act("short", "<p>All of it</p>", &[], "0");
+    assert_eq!(snapshot.text, "All of it");
 }

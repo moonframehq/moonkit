@@ -7,6 +7,13 @@
 //!
 //! The picker hides itself for a picture of what was picked: run [`reveal`]
 //! once it is taken. It comes back by itself after two seconds.
+//!
+//! It answers only to a person's own mouse and keys, not to events the page
+//! makes. Where the page can reach `window.ipc`, it can still post a pick
+//! nobody made, so show the person what a note is about before it is sent.
+//!
+//! The HTML of a pick leaves out what hidden fields hold, and what is told to
+//! be a secret as [`Value::Secret`](crate::Value::Secret) is.
 
 use {
     crate::{
@@ -17,6 +24,7 @@ use {
 };
 
 const SCRIPT: &str = include_str!("picker.js");
+const SECRET: &str = include_str!("secret.js");
 /// Longer messages are dropped unread.
 const MAX_MESSAGE: usize = 64 * 1024;
 
@@ -40,7 +48,8 @@ pub fn start<'a>(notes: impl IntoIterator<Item = &'a Note>) -> String {
         .filter_map(|(index, note)| marker(index + 1, note.anchor()))
         .collect();
     // JSON is a JavaScript expression, so the markers arrive as data.
-    format!("{}({})", SCRIPT.trim(), serde_json::Value::from(markers))
+    let markers = serde_json::Value::from(markers);
+    format!("{}({}, {markers})", SCRIPT.trim(), SECRET.trim())
 }
 
 #[must_use]
@@ -85,7 +94,8 @@ fn marker(number: usize, anchor: &Anchor) -> Option<serde_json::Value> {
 pub enum Report {
     Picked {
         anchor: Anchor,
-        /// The part of the viewport to take a picture of, if any shows.
+        /// The part of the viewport to take a picture of, if any shows. The
+        /// page says so, and [`Page::capture`](crate::Page::capture) keeps it to what there is.
         shot: Option<Rect>,
     },
     /// The person pressed Escape.

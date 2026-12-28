@@ -1,6 +1,6 @@
 // Acts on an element `read.js` numbered. It refuses rather than guess: one that
 // is gone, hidden, disabled or under something else is left alone.
-(function (snapshot, number, action) {
+(function (snapshot, token, number, action) {
   "use strict";
   // Half an emoji, left by a cut or by the page, is not text JSON can carry.
   var json = function (value) {
@@ -8,9 +8,14 @@
       return typeof one === "string" ? one.replace(/[\ud800-\udfff]/gu, "") : one;
     });
   };
+  // Says that it cut: what is left can be under the limit it is held to later.
+  var cut = function (text, limit) {
+    return text.length > limit ? text.slice(0, limit) + "\u2026" : text;
+  };
   var refuse = function (why, by) { return json({ refused: { why: why, by: by } }); };
   var state = window.__moonkitPage;
-  var element = state && state.snapshot === snapshot ? state.elements[number - 1] : null;
+  // Another page can guess the snapshot's number, but not its token.
+  var element = state && state.snapshot === snapshot && state.token === token ? state.elements[number - 1] : null;
   if (!element || !element.isConnected) return refuse("stale");
 
   var holds = function (outer, node) {
@@ -34,8 +39,10 @@
       if (!inner || inner === reached) break;
       reached = inner;
     }
+    // A click on a frame goes to the page in it, whatever the frame is part of.
+    var framed = !!reached && /^(iframe|frame|object|embed|fencedframe)$/.test(reached.localName);
     // A label's click reaches its field.
-    var free = !!reached && [element].concat(Array.from(element.labels || [])).some(function (one) {
+    var free = !!reached && !framed && [element].concat(Array.from(element.labels || [])).some(function (one) {
       return holds(one, reached);
     });
     return {
@@ -58,7 +65,7 @@
   if (!spot) return refuse("hidden");
   if (!spot.free) {
     var by = spot.reached;
-    return refuse("covered", by ? by.localName + " " + String(by.innerText || "").trim().slice(0, 80) : "");
+    return refuse("covered", by ? by.localName + " " + cut(String(by.innerText || "").trim(), 80) : "");
   }
   var done = function () { return json({ done: spot.rect }); };
   var fire = function (Type, name, more) {

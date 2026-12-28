@@ -1,5 +1,5 @@
 use {
-    crate::{Call, ElementId, Point, Rect, clean},
+    crate::{Call, ElementId, Point, Reader, Rect, clean},
     serde::{Deserialize, Serialize},
     std::fmt,
 };
@@ -12,7 +12,8 @@ const SCRIPT: &str = include_str!("act.js");
 #[non_exhaustive]
 pub enum Action {
     /// Brings it into view and says where it is, for an app that shows a
-    /// pointer going there or sends a real click itself.
+    /// pointer going there or sends a real click itself. Click at once: the
+    /// page can put something else there in the meantime.
     Locate,
     Click,
     /// Replaces what a field holds, or picks a list's option by its value or
@@ -37,12 +38,18 @@ pub enum Key {
 }
 
 impl Action {
+    /// `reader` is the one that read `element`: with any other it is refused
+    /// as [`Refusal::Stale`].
     #[must_use]
-    pub fn on(&self, element: ElementId) -> Call<Outcome> {
+    pub fn on(&self, reader: &Reader, element: ElementId) -> Call<Outcome> {
         let ElementId { snapshot, number } = element;
         // JSON is a JavaScript expression, so the text arrives as data.
         let action = serde_json::json!(self);
-        let script = format!("{}({snapshot}, {number}, {action})", SCRIPT.trim());
+        let token = reader.token(snapshot);
+        let script = format!(
+            "{}({snapshot}, \"{token}\", {number}, {action})",
+            SCRIPT.trim()
+        );
         Call::new(script, |answer| {
             Ok(serde_json::from_str::<Raw>(answer)?.into())
         })
@@ -77,7 +84,8 @@ pub enum Refusal {
     Stale,
     Hidden,
     Disabled,
-    /// Something else is over it, such as a dialog.
+    /// Something else is over it, such as a dialog, or a frame in it would get
+    /// the click.
     Covered {
         by: String,
     },

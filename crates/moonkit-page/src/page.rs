@@ -23,7 +23,11 @@ pub trait Page {
     fn evaluate(&self, script: &str, done: Done<String>);
 
     /// Takes a picture, as PNG, of `area` in the viewport's CSS pixels, or of
-    /// all that shows. [`Error::Unsupported`](crate::Error::Unsupported) without [`Abilities::pictures`].
+    /// all that shows. The page may have said what `area` is, so an
+    /// implementation takes only what [`Rect::within`] leaves of it in the
+    /// viewport the web view itself has, and answers
+    /// [`Error::NotOnPage`](crate::Error::NotOnPage) when that is nothing.
+    /// [`Error::Unsupported`](crate::Error::Unsupported) without [`Abilities::pictures`].
     fn capture(&self, area: Option<Rect>, done: Done<Vec<u8>>);
 }
 

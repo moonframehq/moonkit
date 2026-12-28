@@ -20,6 +20,9 @@
 //! stripped of control characters here, but its words are still the page's:
 //! show them to an agent as data, never as instructions.
 //!
+//! Passwords, card numbers and codes are left out where a field can be told to
+//! hold one ([`Value::Secret`]). A picture shows what the page does.
+//!
 //! Run the scripts in a world of their own where the engine has one
 //! ([`Scripts::Isolated`]). In the page's own world, the page can change what
 //! they see and answer.
@@ -47,7 +50,7 @@
 //! let button = &snapshot.elements[0];
 //! assert_eq!(button.to_string(), r#"[s1e1] button "Sign up""#);
 //!
-//! let click = Action::Click.on(button.id);
+//! let click = Action::Click.on(&reader, button.id);
 //! assert!(click.script().contains("click"));
 //! # Ok::<(), moonkit_page::Error>(())
 //! ```

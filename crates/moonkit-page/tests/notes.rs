@@ -4,7 +4,7 @@
 
 use {
     moonkit_page::{
-        Anchor, Note, Noted, Rect,
+        Anchor, Note, Noted, Rect, Size,
         picker::{self, Mode, Report},
         prompt,
     },
@@ -114,6 +114,22 @@ fn a_rectangle_is_always_one() {
 }
 
 #[test]
+fn a_picture_is_kept_to_the_viewport() {
+    let endless = json!({
+        "kind": "element", "selector": "p", "tag": "P", "text": "", "html": "",
+        "rect": { "x": -50, "y": 100, "width": 10_000_000, "height": 10_000_000 },
+    });
+    let Some(Report::Picked { shot, .. }) = picked(endless) else {
+        panic!("not a pick");
+    };
+    let viewport: Size = serde_json::from_value(json!({ "width": 900, "height": 700 })).unwrap();
+    let kept = shot.unwrap().within(viewport);
+    assert_eq!(kept, Some(Rect::new(0., 100., 900., 600.).unwrap()));
+    let below = Rect::new(0., 700., 50., 50.).unwrap();
+    assert_eq!(below.within(viewport), None);
+}
+
+#[test]
 fn a_note_says_something() {
     assert_eq!(Note::new(Anchor::Page, " \n\u{200b}"), None);
     let sent = r#"{"kind":"send","summary":"Picked B","data":{"variant":"B"}}"#;
@@ -137,7 +153,7 @@ fn markers_arrive_as_data() {
         Note::new(odd, "This").unwrap(),
     ];
     let script = picker::start(&notes);
-    let (_, markers) = script.rsplit_once("})(").unwrap();
+    let (_, markers) = script.rsplit_once("}), ").unwrap();
     let markers: Value = serde_json::from_str(markers.strip_suffix(')').unwrap()).unwrap();
     assert_eq!(markers, json!([{ "number": 2, "selector": selector }]));
     assert_ne!(picker::mode(Mode::Pick), picker::mode(Mode::Region));

@@ -155,6 +155,17 @@ impl Rect {
         }
     }
 
+    /// The part of it in a viewport of this size, or `None` when under a pixel
+    /// of it is.
+    #[must_use]
+    pub fn within(self, viewport: Size) -> Option<Self> {
+        let x = self.x.max(0.);
+        let y = self.y.max(0.);
+        let width = (self.x + self.width).min(viewport.width) - x;
+        let height = (self.y + self.height).min(viewport.height) - y;
+        Self::new(x, y, width, height).ok()
+    }
+
     pub(crate) fn offset(self, by: Point) -> Self {
         Self {
             x: self.x + by.x,

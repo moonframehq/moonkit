@@ -2,7 +2,7 @@
 // numbered notes there are already. It reports what the user picks: an element,
 // a text selection, or a region drawn over the page. The notes are written in
 // the app, where the page cannot read them.
-(function (markers) {
+(function (secret, markers) {
   "use strict";
   var previous = window.__moonkitPicker;
   // Markers already on screen before this run keep still; only a newly
@@ -16,6 +16,10 @@
     return JSON.stringify(value, function (_, one) {
       return typeof one === "string" ? one.replace(/[\ud800-\udfff]/gu, "") : one;
     });
+  };
+  // Says that it cut: what is left can be under the limit it is held to later.
+  var cut = function (text, limit) {
+    return text.length > limit ? text.slice(0, limit) + "\u2026" : text;
   };
   var post = function (message) {
     try { window.ipc.postMessage(json(message)); } catch (_) {}
@@ -86,7 +90,30 @@
   };
 
   var textOf = function (element, limit) {
-    return String(element.innerText || element.textContent || "").replace(/\s+/g, " ").trim().slice(0, limit);
+    if (element.localName === "textarea" && secret(element)) return "";
+    // Only what has no innerText, such as a drawing, says all that is in it.
+    var text = element.innerText === undefined ? element.textContent : element.innerText;
+    return cut(String(text || "").replace(/\s+/g, " ").trim(), limit);
+  };
+
+  // An element's HTML without what its fields keep from the person. The copy is
+  // in a document of its own, where nothing in it loads or runs.
+  var htmlOf = function (element) {
+    var copy = document.implementation.createHTMLDocument("").importNode(element, true);
+    var within = function (root) { return [root].concat(Array.from(root.querySelectorAll("*"))); };
+    var copies = within(copy);
+    within(element).forEach(function (one, index) {
+      var twin = copies[index];
+      if (one.localName === "script") twin.textContent = "";
+      if (one.localName === "template") twin.innerHTML = "";
+      var field = /^(input|select|textarea|button)$/.test(one.localName);
+      if (!field || (one.type !== "hidden" && !secret(one))) return;
+      Array.from(twin.attributes).forEach(function (attribute) {
+        if (attribute.name === "value" || /^data-/.test(attribute.name)) twin.removeAttribute(attribute.name);
+      });
+      if (!/^(input|button)$/.test(one.localName)) twin.textContent = "";
+    });
+    return copy.outerHTML;
   };
 
   // The visible part of a rectangle, which is what a screenshot can show.
@@ -213,7 +240,7 @@
     return {
       container: container ? selectorOf(container) : "body",
       covers: covers,
-      text: texts.join(" | ").slice(0, 600),
+      text: cut(texts.join(" | "), 600),
     };
   };
 
@@ -311,7 +338,7 @@
             kind: "selection",
             selector: selectorOf(element),
             tag: element.tagName.toLowerCase(),
-            quote: quote.slice(0, 1000),
+            quote: cut(quote, 1000),
             rect: shot,
           },
         });
@@ -331,7 +358,7 @@
         selector: selectorOf(picked),
         tag: picked.tagName.toLowerCase(),
         text: textOf(picked, 400),
-        html: String(picked.outerHTML || "").slice(0, 2000),
+        html: cut(htmlOf(picked), 2000),
         rect: pickedRect,
       },
     });
@@ -360,10 +387,16 @@
     ["dragstart", swallow],
     ["keydown", onKey],
   ];
+  // Only a person picks: events a script in the page makes are its own affair.
+  listeners = listeners.map(function (entry) {
+    return [entry[0], function (event) { if (event.isTrusted) entry[1](event); }];
+  });
   listeners.forEach(function (entry) { window.addEventListener(entry[0], entry[1], true); });
   window.addEventListener("scroll", redraw, true);
   window.addEventListener("resize", redraw, true);
   drawMarkers();
+  // Remembered for when the page shows them.
+  document.querySelectorAll("input[type=password]").forEach(secret);
 
   window.__moonkitPicker = {
     get popped() { return popped; },

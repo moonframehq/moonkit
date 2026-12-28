@@ -1,6 +1,6 @@
 // Reads the page: its text, and the elements that can be used, numbered. The
 // elements are kept here, not marked in the page, so nothing on it changes.
-(function (snapshot, most, longest) {
+(function (secret, snapshot, token, most, longest) {
   "use strict";
   var usable = [
     "a[href]", "button", "input:not([type=hidden])", "select", "textarea", "summary",
@@ -14,7 +14,6 @@
     button: "button", submit: "button", reset: "button", image: "button", checkbox: "checkbox",
     radio: "radio", range: "slider", number: "spinbutton", search: "searchbox", file: "file", color: "color",
   };
-  var secrets = /(^|\s)(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp\S*)(\s|$)/;
 
   // Half an emoji, left by a cut or by the page, is not text JSON can carry.
   var json = function (value) {
@@ -22,14 +21,17 @@
       return typeof one === "string" ? one.replace(/[\ud800-\udfff]/gu, "") : one;
     });
   };
+  // Says that it cut: what is left can be under the limit it is held to later.
   var cut = function (text, limit) {
-    return String(text === null || text === undefined ? "" : text).slice(0, limit);
+    return text.length > limit ? text.slice(0, limit) + "\u2026" : text;
   };
   var found = [];
   var shadows = [];
   var visit = function (root) {
     root.querySelectorAll("*").forEach(function (element) {
       if (element.matches(usable)) found.push(element);
+      // Remembered even when it is not listed, for when the page shows it.
+      if (element.type === "password") secret(element);
       if (!element.shadowRoot) return;
       shadows.push(element);
       visit(element.shadowRoot);
@@ -91,21 +93,20 @@
   };
   var text = document.body ? document.body.innerText : "";
   shadows.forEach(function (host) {
-    if (text.length >= longest || !drawn(host)) return;
+    if (text.length > longest || !drawn(host)) return;
     text += "\n" + Array.from(host.shadowRoot.childNodes).map(textIn).join("\n");
   });
   // A secret is never read, only that there is one.
   var valueOf = function (element) {
     var tag = element.localName;
-    var secret = element.type === "password" || secrets.test(element.autocomplete || "");
     if (tag === "select") {
-      if (secret) return element.value ? "secret" : null;
+      if (secret(element)) return element.value ? "secret" : null;
       return { shown: cut(Array.from(element.selectedOptions).map(function (one) { return one.label; }).join(", "), 400) };
     }
     if (element.isContentEditable) return { shown: cut(element.innerText, 400) };
     if (tag !== "textarea" && !(tag === "input" && !/^(button|checkbox|radio)$/.test(inputs[element.type]))) return null;
     if (!element.value) return null;
-    if (secret) return "secret";
+    if (secret(element)) return "secret";
     return { shown: cut(element.value, 400) };
   };
   var checkedOf = function (element) {
@@ -125,7 +126,7 @@
     kept = all.slice().sort(function (a, b) { return b.near - a.near || a.order - b.order; }).slice(0, most);
     kept.sort(function (a, b) { return a.order - b.order; });
   }
-  window.__moonkitPage = { snapshot: snapshot, elements: kept.map(function (one) { return one.element; }) };
+  window.__moonkitPage = { snapshot: snapshot, token: token, elements: kept.map(function (one) { return one.element; }) };
 
   var page = document.scrollingElement || document.documentElement;
   return json({
