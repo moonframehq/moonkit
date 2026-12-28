@@ -46,7 +46,25 @@ fn a_newer_version_does_not_take_an_older_ones_price() {
 }
 
 #[test]
-fn a_date_or_a_word_after_the_name_is_the_same_version() {
+fn a_variant_does_not_take_the_price_of_the_model_it_is_named_after() {
+    for model in [
+        "gpt-4o-mini",
+        "gpt-4o-mini-2024-07-18",
+        "gpt-4.1-nano",
+        "gpt-5-pro",
+        "gpt-5-codex-mini",
+        "o3-mini",
+        "o3-pro-2025-06-10",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash-preview-tts",
+        "claude-opus-5-5-fast",
+    ] {
+        assert_eq!(family(model), None, "{model}");
+    }
+}
+
+#[test]
+fn a_date_or_a_revision_after_the_name_is_the_same_model() {
     for (model, name) in [
         ("claude-opus-4-20250514", "claude-opus-4"),
         ("claude-opus-4-0", "claude-opus-4"),
@@ -59,6 +77,13 @@ fn a_date_or_a_word_after_the_name_is_the_same_version() {
         ("gpt-5-2025-08-07", "gpt-5"),
         ("gpt-4o-2024-08-06", "gpt-4o"),
         ("gemini-2.5-pro-06-05", "gemini-2.5-pro"),
+        ("gemini-2.5-pro-exp-03-25", "gemini-2.5-pro"),
+        ("gemini-2.5-flash-preview-09-2025", "gemini-2.5-flash"),
+        ("gemini-2.5-flash-001", "gemini-2.5-flash"),
+        ("gemini-3.1-pro-preview", "gemini-3.1-pro"),
+        ("gpt-5-chat-latest", "gpt-5-chat"),
+        ("claude-opus-5-5@default", "claude-opus-5-5"),
+        ("claude-sonnet-4-5-thinking", "claude-sonnet-4-5"),
     ] {
         assert_eq!(family(model), Some(name), "{model}");
     }

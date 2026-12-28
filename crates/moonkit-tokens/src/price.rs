@@ -4,9 +4,9 @@
 //! unpriced and left out of every cost, never guessed.
 //!
 //! Prices are per million tokens and matched by the longest model name
-//! prefix, so dated or suffixed ids (`claude-sonnet-4-5-20250929`,
-//! `gpt-5-codex`) find their family. Another version does not: `gpt-5.9` is
-//! unpriced, not a `gpt-5`, until it has a line of its own here.
+//! prefix, so dated ids (`claude-sonnet-4-5-20250929`) find their family.
+//! Another version or variant does not: `gpt-5.9` and `gpt-5-pro` are
+//! unpriced, not a `gpt-5`, until they have a line of their own here.
 //!
 //! Some models cost more for a long prompt, such as Claude Haiku 5.5 above
 //! 100,000 tokens. Counts that are already added up do not say how long each
@@ -120,6 +120,8 @@ const PRICES: &[(&str, Price)] = &[
     ("gpt-5.6-sol", plain(5., 30., 0.5)),
     ("gpt-5.6-terra", plain(2., 12., 0.2)),
     ("gpt-5.6-luna", plain(0.2, 1.2, 0.02)),
+    ("gpt-5-chat", plain(1.25, 10., 0.125)),
+    ("gpt-5-codex", plain(1.25, 10., 0.125)),
     ("gpt-5-mini", plain(0.25, 2., 0.025)),
     ("gpt-5-nano", plain(0.05, 0.4, 0.005)),
     ("gpt-5", plain(1.25, 10., 0.125)),
@@ -172,31 +174,66 @@ fn priced(model: &str) -> Option<(&'static str, Price)> {
     let model = bare(model);
     PRICES
         .iter()
-        .filter(|(prefix, _)| model.strip_prefix(prefix).is_some_and(same_version))
+        .filter(|(prefix, _)| model.strip_prefix(prefix).is_some_and(same_model))
         .max_by_key(|(prefix, _)| prefix.len())
         .map(|(family, price)| (*family, *price))
 }
 
-/// Whether what follows a family's name leaves it the same version: nothing, a
-/// date, or a word. One or two digits, as in `-6` or `.4`, are a version of
-/// their own, which may have another price. `-0` is the family itself.
-fn same_version(rest: &str) -> bool {
-    let Some(separator) = rest.chars().next() else {
-        return true;
-    };
-    if !matches!(separator, '-' | '@' | '.' | '_' | ':' | '[') {
+/// Whether what follows a family's name leaves it the same model: nothing, or
+/// only a date, a revision, a context size, or a word that changes no price.
+/// Anything else, as in `-mini` or `.4`, may be a model with another price.
+fn same_model(rest: &str) -> bool {
+    const SEPARATORS: [char; 7] = ['-', '@', '.', '_', ':', '[', ']'];
+    if !rest.is_empty() && !rest.starts_with(SEPARATORS) {
         return false;
     }
-    if !matches!(separator, '-' | '.' | '_') {
-        return true;
+    let parts: Vec<&str> = rest
+        .split(SEPARATORS)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let mut parts = parts.as_slice();
+    while !parts.is_empty() {
+        parts = match parts {
+            [
+                "0" | "1m" | "default" | "exp" | "latest" | "preview" | "thinking",
+                rest @ ..,
+            ] => rest,
+            [year, month, day, rest @ ..] if is_year(year) && is_month(month) && is_day(day) => {
+                rest
+            },
+            [month, year, rest @ ..] if is_month(month) && is_year(year) => rest,
+            [month, day, rest @ ..] if is_month(month) && is_day(day) => rest,
+            [date, rest @ ..] if is_number(date, 8) => rest,
+            // Google's `-001`.
+            [revision, rest @ ..] if is_number(revision, 3) => rest,
+            // Amazon's `-v1:0`.
+            [revision, rest @ ..]
+                if revision
+                    .strip_prefix('v')
+                    .is_some_and(|number| is_number(number, 1)) =>
+            {
+                rest
+            },
+            _ => return false,
+        };
     }
-    let rest = &rest[separator.len_utf8()..];
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    let ends = rest[digits..]
-        .chars()
-        .next()
-        .is_none_or(|next| !next.is_alphanumeric());
-    !((1..=2).contains(&digits) && ends && !rest.starts_with('0'))
+    true
+}
+
+fn is_number(text: &str, digits: usize) -> bool {
+    text.len() == digits && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn is_year(text: &str) -> bool {
+    is_number(text, 4) && text.starts_with("20")
+}
+
+fn is_month(text: &str) -> bool {
+    is_number(text, 2) && ("01"..="12").contains(&text)
+}
+
+fn is_day(text: &str) -> bool {
+    is_number(text, 2) && ("01"..="31").contains(&text)
 }
 
 impl Price {
