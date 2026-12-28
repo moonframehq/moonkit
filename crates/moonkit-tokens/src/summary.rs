@@ -82,7 +82,7 @@ pub struct Point {
 pub struct Share {
     pub key: String,
     pub label: String,
-    /// The agent a model belongs to.
+    /// The agent that used a model, or none when more than one did.
     pub agent: Option<String>,
     pub tokens: i64,
     pub cost: f64,
@@ -215,7 +215,7 @@ impl Summary {
                 .or_default()
                 .add(tokens, total, cost.priced);
             let model = models.entry(row.model.clone()).or_default();
-            model.agent.get_or_insert_with(|| row.agent.clone());
+            model.used_by(&row.agent);
             model.add(tokens, total, cost.priced);
             let host = hosts.entry(row.host_id.clone()).or_default();
             host.label.clone_from(&row.host);
@@ -286,12 +286,19 @@ fn priced(model: &str, speed: Speed, tokens: &Tokens) -> Priced {
 struct Tally {
     label: String,
     agent: Option<String>,
+    /// Whether more than one agent used it, so it has none to name.
+    shared: bool,
     tokens: i64,
     cost: f64,
     priced: bool,
 }
 
 impl Tally {
+    fn used_by(&mut self, agent: &str) {
+        let first = self.agent.get_or_insert_with(|| agent.to_owned());
+        self.shared |= first != agent;
+    }
+
     fn add(&mut self, tokens: i64, cost: f64, priced: bool) {
         self.tokens = self.tokens.saturating_add(tokens);
         self.cost += cost;
@@ -310,7 +317,7 @@ fn shares(map: HashMap<String, Tally>, limit: usize) -> Vec<Share> {
                 tally.label
             },
             key,
-            agent: tally.agent,
+            agent: tally.agent.filter(|_| !tally.shared),
             tokens: tally.tokens,
             cost: tally.cost,
             priced: tally.priced,

@@ -115,6 +115,27 @@ fn the_costliest_session_leads_even_with_fewer_tokens() {
 }
 
 #[test]
+fn a_model_two_agents_used_names_neither() {
+    let mut other = row("s2", "claude-opus-5-5", 1, 10);
+    other.agent = "opencode".into();
+    let mut rows = [
+        row("s1", "claude-opus-5-5", 1, 10),
+        other,
+        row("s1", "claude-haiku-5-5", 1, 10),
+    ];
+    for _ in 0..2 {
+        let models = fold(Range::Day, &rows).models;
+        assert_eq!(
+            (models[0].key.as_str(), models[0].tokens),
+            ("claude-opus-5-5", 20)
+        );
+        assert_eq!(models[0].agent, None);
+        assert_eq!(models[1].agent.as_deref(), Some("claude"));
+        rows.reverse();
+    }
+}
+
+#[test]
 fn shares_stop_at_their_limit() {
     let rows: Vec<Row> = (0..40)
         .map(|index| row("s1", &format!("model-{index}"), 1, 1 + index))
