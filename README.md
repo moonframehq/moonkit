@@ -12,6 +12,7 @@ Moonframe to use them.
 | [`moonkit-page`](crates/moonkit-page) | A web page a person and an agent share: reading it as numbered elements, acting on them, and notes on it, for any web engine |
 | [`moonkit-schedule`](crates/moonkit-schedule) | When jobs run: triggers, next-run times, job states, and blocking and async `Store` traits |
 | [`moonkit-time`](crates/moonkit-time) | The time type the other crates share and export again |
+| [`moonkit-tokens`](crates/moonkit-tokens) | The tokens agents used and what they would cost at API prices, added up by day, agent, model, project and session |
 
 [PLAN.md](PLAN.md) lists the crates to move here next, and in what order.
 
