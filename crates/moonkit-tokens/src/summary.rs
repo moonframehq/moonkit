@@ -146,20 +146,25 @@ impl Totals {
         let mut active = HashSet::new();
         let mut sessions = HashSet::new();
         for row in rows {
-            let cost = priced(&row.model, row.speed, &row.tokens);
             sessions.insert(&row.session);
             totals.tokens += row.tokens;
-            totals.cost += cost.cost;
-            totals.cache_savings += cost.savings;
-            if row.speed == Speed::Fast {
-                totals.fast_cost += cost.cost.total();
-                totals.fast_premium += cost.premium;
-            }
-            if !cost.priced {
-                totals.unpriced = totals.unpriced.saturating_add(row.tokens.processed());
-            }
             if !row.tokens.is_empty() {
                 active.insert(span.bucket_of(row.at));
+            }
+            let Some(price) = price(&row.model) else {
+                totals.unpriced = totals.unpriced.saturating_add(row.tokens.processed());
+                continue;
+            };
+            let cost = price.cost(&row.tokens, row.speed);
+            totals.cost += cost;
+            totals.cache_savings += price.cache_savings(&row.tokens, row.speed);
+            match row.speed {
+                Speed::Fast => {
+                    let standard = price.cost(&row.tokens, Speed::Standard);
+                    totals.fast_cost += cost.total();
+                    totals.fast_premium += cost.total() - standard.total();
+                },
+                Speed::Standard => {},
             }
         }
         totals.processed = totals.tokens.processed();
@@ -194,42 +199,38 @@ impl Summary {
         let mut hosts: HashMap<String, Tally> = HashMap::new();
         let mut projects: HashMap<String, Tally> = HashMap::new();
         for row in rows {
-            let cost = priced(&row.model, row.speed, &row.tokens);
-            let (tokens, total) = (row.tokens.processed(), cost.cost.total());
+            let (tokens, cost) = (row.tokens.processed(), cost_of(row));
             let index = row.at.0.saturating_sub(first.0).div_euclid(step);
             if let Some(point) = usize::try_from(index).ok().and_then(|i| series.get_mut(i)) {
                 match point.agents.iter_mut().find(|a| a.agent == row.agent) {
                     Some(entry) => {
                         entry.tokens = entry.tokens.saturating_add(tokens);
-                        entry.cost += total;
+                        entry.cost += cost.unwrap_or_default();
                     },
                     None => point.agents.push(AgentPoint {
                         agent: row.agent.clone(),
                         tokens,
-                        cost: total,
+                        cost: cost.unwrap_or_default(),
                     }),
                 }
             }
             agents
                 .entry(row.agent.clone())
                 .or_default()
-                .add(tokens, total, cost.priced);
+                .add(tokens, cost);
             let model = models.entry(row.model.clone()).or_default();
-            model.used_by(&row.agent);
-            model.add(tokens, total, cost.priced);
+            model.used_by.add(&row.agent);
+            model.add(tokens, cost);
             let host = hosts.entry(row.host_id.clone()).or_default();
             host.label.clone_from(&row.host);
-            host.add(tokens, total, cost.priced);
+            host.add(tokens, cost);
             let name = row
                 .cwd
                 .as_deref()
                 .map(project)
                 .unwrap_or_default()
                 .to_owned();
-            projects
-                .entry(name)
-                .or_default()
-                .add(tokens, total, cost.priced);
+            projects.entry(name).or_default().add(tokens, cost);
         }
         Self {
             range: span.range(),
@@ -249,60 +250,53 @@ impl Summary {
     }
 }
 
-/// What one group of tokens costs: by type, the fast premium, the cache
-/// savings, and whether it was priced at all.
-struct Priced {
-    cost: Cost,
-    premium: f64,
-    savings: f64,
-    priced: bool,
+/// What a row costs, if its model has a price.
+fn cost_of(row: &Row) -> Option<f64> {
+    price(&row.model).map(|price| price.cost(&row.tokens, row.speed).total())
 }
 
-fn priced(model: &str, speed: Speed, tokens: &Tokens) -> Priced {
-    match price(model) {
-        Some(price) => {
-            let cost = price.cost(tokens, speed);
-            let premium = match speed {
-                Speed::Fast => cost.total() - price.cost(tokens, Speed::Standard).total(),
-                Speed::Standard => 0.,
-            };
-            Priced {
-                cost,
-                premium,
-                savings: price.cache_savings(tokens, speed),
-                priced: true,
-            }
-        },
-        None => Priced {
-            cost: Cost::default(),
-            premium: 0.,
-            savings: 0.,
-            priced: false,
-        },
+/// Which agents used what a tally counts.
+#[derive(Default)]
+enum UsedBy {
+    /// None was named: only a model's tally names them.
+    #[default]
+    Unnamed,
+    One(String),
+    Several,
+}
+
+impl UsedBy {
+    fn add(&mut self, agent: &str) {
+        match self {
+            Self::Unnamed => *self = Self::One(agent.to_owned()),
+            Self::One(first) if first == agent => {},
+            Self::One(_) => *self = Self::Several,
+            Self::Several => {},
+        }
+    }
+
+    fn only(self) -> Option<String> {
+        match self {
+            Self::One(agent) => Some(agent),
+            Self::Unnamed | Self::Several => None,
+        }
     }
 }
 
 #[derive(Default)]
 struct Tally {
     label: String,
-    agent: Option<String>,
-    /// Whether more than one agent used it, so it has none to name.
-    shared: bool,
+    used_by: UsedBy,
     tokens: i64,
     cost: f64,
     priced: bool,
 }
 
 impl Tally {
-    fn used_by(&mut self, agent: &str) {
-        let first = self.agent.get_or_insert_with(|| agent.to_owned());
-        self.shared |= first != agent;
-    }
-
-    fn add(&mut self, tokens: i64, cost: f64, priced: bool) {
+    fn add(&mut self, tokens: i64, cost: Option<f64>) {
         self.tokens = self.tokens.saturating_add(tokens);
-        self.cost += cost;
-        self.priced |= priced && tokens > 0;
+        self.cost += cost.unwrap_or_default();
+        self.priced |= cost.is_some() && tokens > 0;
     }
 }
 
@@ -317,7 +311,7 @@ fn shares(map: HashMap<String, Tally>, limit: usize) -> Vec<Share> {
                 tally.label
             },
             key,
-            agent: tally.agent.filter(|_| !tally.shared),
+            agent: tally.used_by.only(),
             tokens: tally.tokens,
             cost: tally.cost,
             priced: tally.priced,
@@ -336,7 +330,6 @@ fn shares(map: HashMap<String, Tally>, limit: usize) -> Vec<Share> {
 fn top_sessions(rows: &[Row]) -> Vec<TopSession> {
     let mut sessions: HashMap<&str, TopSession> = HashMap::new();
     for row in rows {
-        let cost = priced(&row.model, row.speed, &row.tokens).cost.total();
         let entry = sessions.entry(&row.session).or_insert_with(|| TopSession {
             id: row.session.clone(),
             title: row.title.clone(),
@@ -354,7 +347,7 @@ fn top_sessions(rows: &[Row]) -> Vec<TopSession> {
             cost: 0.,
         });
         entry.tokens = entry.tokens.saturating_add(row.tokens.processed());
-        entry.cost += cost;
+        entry.cost += cost_of(row).unwrap_or_default();
     }
     let mut sessions: Vec<TopSession> = sessions.into_values().collect();
     sessions.sort_by(|a, b| {
