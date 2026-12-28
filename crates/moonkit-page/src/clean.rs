@@ -27,9 +27,11 @@ fn emoji_style(c: char) -> bool {
 
 /// `text` without hidden characters. Joiners and emoji styles stay where they
 /// have something to join or style: a run of them could spell out a message.
-fn seen(text: &str) -> impl Iterator<Item = char> + '_ {
+/// `text` holds only what is kept otherwise, or a character dropped later
+/// could stand between two of a run.
+fn seen(text: impl Iterator<Item = char>) -> impl Iterator<Item = char> {
     let mut before = None;
-    text.chars().filter(move |&c| {
+    text.filter(move |&c| {
         let keep = match before {
             _ if hidden(c) => false,
             None => !joiner(c) && !emoji_style(c),
@@ -37,7 +39,7 @@ fn seen(text: &str) -> impl Iterator<Item = char> + '_ {
             Some(before) => !(emoji_style(c) && emoji_style(before)),
         };
         if keep {
-            before = Some(c);
+            before = Some(c).filter(|c| !c.is_whitespace());
         }
         keep
     })
@@ -47,15 +49,14 @@ fn seen(text: &str) -> impl Iterator<Item = char> + '_ {
 /// hidden characters go. It holds at most `limit` characters, cut between
 /// graphemes, and ends with an ellipsis when anything was cut.
 pub(crate) fn line(text: &str, limit: usize) -> String {
-    let spaced: String = seen(text)
-        .map(|c| {
-            if c.is_control() || c.is_whitespace() {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
+    let spaced: String = seen(text.chars().map(|c| {
+        if c.is_control() || c.is_whitespace() {
+            ' '
+        } else {
+            c
+        }
+    }))
+    .collect();
     let joined = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
     cut(joined, limit)
 }
@@ -85,9 +86,8 @@ fn cut(mut text: String, limit: usize) -> String {
 
 /// Text as it is, without controls and hidden characters: for JSON on one line.
 pub(crate) fn raw(text: &str) -> String {
-    seen(text)
-        .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
-        .collect()
+    let kept = |c: &char| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}');
+    seen(text.chars().filter(kept)).collect()
 }
 
 /// A tag or role: lowercase ASCII letters, digits and dashes.
@@ -127,6 +127,10 @@ mod tests {
             "a\u{200c}b\u{fe0f}"
         );
         assert_eq!(raw("a\u{2028}b"), "ab");
+        // Nor with something dropped, or a space, between them.
+        let apart = "a\u{200c}\u{2028}\u{200d}\u{7f}\u{200c}\u{ad}\u{200d}b";
+        assert_eq!(raw(apart), "a\u{200c}b");
+        assert_eq!(line(apart, 50), "a\u{200c} b");
     }
 
     #[test]
