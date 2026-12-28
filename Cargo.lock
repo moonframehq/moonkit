@@ -216,6 +216,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "moonkit-tokens"
+version = "0.1.0"
+dependencies = [
+ "moonkit-time",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

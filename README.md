@@ -11,6 +11,7 @@ Moonframe to use them.
 | [`moonkit-agent-talk`](crates/moonkit-agent-talk) | What coding agents, their sub-agents and you say to each other, read from Claude Code's and Codex's logs, and a clock to replay it |
 | [`moonkit-schedule`](crates/moonkit-schedule) | When jobs run: triggers, next-run times, job states, and blocking and async `Store` traits |
 | [`moonkit-time`](crates/moonkit-time) | The time type the other crates share and export again |
+| [`moonkit-tokens`](crates/moonkit-tokens) | The tokens agents used and what they would cost at API prices, added up by day, agent, model, project and session |
 
 [PLAN.md](PLAN.md) lists the crates to move here next, and in what order.
 

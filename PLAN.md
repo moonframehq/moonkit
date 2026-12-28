@@ -23,6 +23,7 @@ at least two apps use it and their own copies are gone.
 | # | Crate | What it holds | Comes from | Used by |
 | --- | --- | --- | --- | --- |
 | done | `moonkit-schedule` | When jobs run | Moonframe, Moltis | Moonframe, Moltis |
+| here, not adopted | `moonkit-tokens` | Tokens used, their price and totals | `sheprd-traces` | Sheprd, Simple |
 | 1 | `moonkit-machine` | The virtual machine protocol | `sheprd-machine-protocol` | Sheprd, Moltis |
 | 2 | `moonkit-voice` | Speech services as data: requests to send, answers to read | `moonframe-voice-core` | all three |
 | 3 | `moonkit-host` | Finding programs, starting them, private files, home folders | `sheprd-client`, and a copy in each app | all three |
@@ -49,6 +50,14 @@ one here: it counts weekdays from 0 for Sunday and fires when either day field
 matches, while ours counts from 1 and needs both. Add it as its own trigger,
 so no saved automation moves to another day. Its commit and pull request
 triggers stay in Sheprd.
+
+### Adopt `moonkit-tokens`
+
+It comes from the usage half of `sheprd-traces`, which one author wrote. Sheprd
+adopts it first and deletes its copy, then Simple, an app on Moonframe, uses it
+for its Metrics page. Reading the counts from an agent's log is not in it: that
+belongs to `moonkit-transcripts`. What a plan has left belongs to
+`moonkit-usage`.
 
 ### 1. `moonkit-machine`
 
