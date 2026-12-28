@@ -28,6 +28,7 @@ pub enum Action {
 
 /// A key, by its name in the DOM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum Key {
     ArrowDown,
     ArrowLeft,
