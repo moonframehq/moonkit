@@ -30,6 +30,69 @@ fn a_model_nobody_priced_is_unknown_rather_than_guessed() {
 }
 
 #[test]
+fn a_newer_version_does_not_take_an_older_ones_price() {
+    for model in [
+        "claude-opus-5-9",
+        "claude-opus-5.9",
+        "claude-opus-5-10-20270101",
+        "claude-opus-5-5-1",
+        "claude-sonnet-4-9[1m]",
+        "gpt-5.4",
+        "gpt-5.4-codex",
+        "gemini-2.5-pro-2",
+    ] {
+        assert_eq!(family(model), None, "{model}");
+    }
+}
+
+#[test]
+fn a_date_or_a_word_after_the_name_is_the_same_version() {
+    for (model, name) in [
+        ("claude-opus-4-20250514", "claude-opus-4"),
+        ("claude-opus-4-0", "claude-opus-4"),
+        ("claude-opus-4@20250514", "claude-opus-4"),
+        (
+            "us.anthropic.claude-opus-4-1-20250805-v1:0",
+            "claude-opus-4-1",
+        ),
+        ("claude-opus-5-6[1m]", "claude-opus-5-6"),
+        ("gpt-5-2025-08-07", "gpt-5"),
+        ("gpt-4o-2024-08-06", "gpt-4o"),
+        ("gemini-2.5-pro-06-05", "gemini-2.5-pro"),
+    ] {
+        assert_eq!(family(model), Some(name), "{model}");
+    }
+}
+
+#[test]
+fn a_claude_version_reads_with_a_dot_or_a_dash() {
+    for (dot, name) in [
+        ("claude-opus-5.5", "claude-opus-5-5"),
+        ("anthropic/claude-fable-5.2", "claude-fable-5-2"),
+        ("claude-sonnet-4.6", "claude-sonnet-4-6"),
+    ] {
+        assert_eq!(family(dot), Some(name), "{dot}");
+    }
+}
+
+/// From Anthropic's pricing page on 2026-12-28.
+#[test]
+fn the_latest_claude_models_have_their_own_prices() {
+    for (model, input, output, cache_read, fast) in [
+        ("claude-fable-5-2", 8., 40., 0.2, Some(2.)),
+        ("claude-mythos-5-2", 8., 40., 0.2, Some(2.)),
+        ("claude-opus-5-6", 4., 20., 0.2, Some(2.)),
+        ("claude-opus-5-5", 4., 20., 0.2, Some(2.)),
+        ("claude-sonnet-5-6", 2., 10., 0.1, None),
+        ("claude-sonnet-5-5", 2., 10., 0.1, None),
+    ] {
+        let price = price(model).unwrap();
+        let listed = (price.input, price.output, price.cache_read, price.fast);
+        assert_eq!(listed, (input, output, cache_read, fast), "{model}");
+    }
+}
+
+#[test]
 fn every_family_finds_itself() {
     for name in families() {
         assert_eq!(family(name), Some(name));

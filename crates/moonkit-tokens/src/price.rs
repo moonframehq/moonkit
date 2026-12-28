@@ -5,7 +5,12 @@
 //!
 //! Prices are per million tokens and matched by the longest model name
 //! prefix, so dated or suffixed ids (`claude-sonnet-4-5-20250929`,
-//! `gpt-5-codex`) find their family.
+//! `gpt-5-codex`) find their family. Another version does not: `gpt-5.9` is
+//! unpriced, not a `gpt-5`, until it has a line of its own here.
+//!
+//! Some models cost more for a long prompt, such as Claude Haiku 5.5 above
+//! 100,000 tokens. Counts that are already added up do not say how long each
+//! prompt was, so the lower price is used and the estimate can be too low.
 
 use {
     crate::{Speed, Tokens},
@@ -76,20 +81,27 @@ const fn plain(input: f64, output: f64, cache_read: f64) -> Price {
 
 /// Longest prefix first is not required: [`price`] picks the longest match.
 const PRICES: &[(&str, Price)] = &[
-    ("claude-fable-5-2", anthropic(10., 50., 0.25, None)),
+    ("claude-fable-5-2", anthropic(8., 40., 0.2, Some(2.))),
     ("claude-fable-5-1", anthropic(10., 50., 0.25, None)),
     ("claude-fable-5", anthropic(10., 50., 1., None)),
+    ("claude-mythos-5-2", anthropic(8., 40., 0.2, Some(2.))),
     ("claude-mythos-5-1", anthropic(10., 50., 0.25, None)),
     ("claude-mythos-5", anthropic(10., 50., 1., None)),
+    ("claude-opus-5-6", anthropic(4., 20., 0.2, Some(2.))),
     ("claude-opus-5-5", anthropic(4., 20., 0.2, Some(2.))),
     ("claude-opus-5", anthropic(5., 25., 0.5, Some(2.))),
     ("claude-opus-4-8", anthropic(5., 25., 0.5, None)),
     ("claude-opus-4-7", anthropic(5., 25., 0.5, None)),
     ("claude-opus-4-6", anthropic(5., 25., 0.5, Some(6.))),
     ("claude-opus-4-5", anthropic(5., 25., 0.5, None)),
+    ("claude-opus-4-1", anthropic(15., 75., 1.5, None)),
     ("claude-opus-4", anthropic(15., 75., 1.5, None)),
     ("claude-3-opus", anthropic(15., 75., 1.5, None)),
+    ("claude-sonnet-5-6", anthropic(2., 10., 0.1, None)),
+    ("claude-sonnet-5-5", anthropic(2., 10., 0.1, None)),
     ("claude-sonnet-5", anthropic(2., 10., 0.2, None)),
+    ("claude-sonnet-4-6", anthropic(3., 15., 0.3, None)),
+    ("claude-sonnet-4-5", anthropic(3., 15., 0.3, None)),
     ("claude-sonnet-4", anthropic(3., 15., 0.3, None)),
     ("claude-3-7-sonnet", anthropic(3., 15., 0.3, None)),
     ("claude-3-5-sonnet", anthropic(3., 15., 0.3, None)),
@@ -127,12 +139,13 @@ const PRICES: &[(&str, Price)] = &[
 ];
 
 /// The model's bare id: lowercase, without a provider or region prefix
-/// such as `anthropic/` or `us.anthropic.`.
+/// such as `anthropic/` or `us.anthropic.`. Some tools write a Claude version
+/// with a dot, `claude-opus-5.5`, where Anthropic has a dash.
 fn bare(model: &str) -> String {
     let model = model.trim().to_ascii_lowercase();
     let model = model.rsplit('/').next().unwrap_or_default();
     match model.find("claude-") {
-        Some(start) => model[start..].to_owned(),
+        Some(start) => model[start..].replace('.', "-"),
         None => model.to_owned(),
     }
 }
@@ -159,15 +172,31 @@ fn priced(model: &str) -> Option<(&'static str, Price)> {
     let model = bare(model);
     PRICES
         .iter()
-        .filter(|(prefix, _)| {
-            model.starts_with(prefix)
-                && model[prefix.len()..]
-                    .chars()
-                    .next()
-                    .is_none_or(|next| matches!(next, '-' | '@' | '.' | '_' | ':' | '['))
-        })
+        .filter(|(prefix, _)| model.strip_prefix(prefix).is_some_and(same_version))
         .max_by_key(|(prefix, _)| prefix.len())
         .map(|(family, price)| (*family, *price))
+}
+
+/// Whether what follows a family's name leaves it the same version: nothing, a
+/// date, or a word. One or two digits, as in `-6` or `.4`, are a version of
+/// their own, which may have another price. `-0` is the family itself.
+fn same_version(rest: &str) -> bool {
+    let Some(separator) = rest.chars().next() else {
+        return true;
+    };
+    if !matches!(separator, '-' | '@' | '.' | '_' | ':' | '[') {
+        return false;
+    }
+    if !matches!(separator, '-' | '.' | '_') {
+        return true;
+    }
+    let rest = &rest[separator.len_utf8()..];
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let ends = rest[digits..]
+        .chars()
+        .next()
+        .is_none_or(|next| !next.is_alphanumeric());
+    !((1..=2).contains(&digits) && ends && !rest.starts_with('0'))
 }
 
 impl Price {
