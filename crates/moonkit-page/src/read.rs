@@ -10,7 +10,7 @@ use {
 };
 
 const SCRIPT: &str = include_str!("read.js");
-const SECRET: &str = include_str!("secret.js");
+const FIELDS: &str = include_str!("fields.js");
 /// Elements a snapshot lists; [`Snapshot::omitted`] counts the others.
 const MAX_ELEMENTS: usize = 200;
 const MAX_TEXT: usize = 8000;
@@ -40,7 +40,7 @@ impl Reader {
         let script = format!(
             "{}({}, {snapshot}, \"{}\", {MAX_ELEMENTS}, {MAX_TEXT})",
             SCRIPT.trim(),
-            SECRET.trim(),
+            FIELDS.trim(),
             self.token(snapshot)
         );
         Call::new(script, move |answer| {

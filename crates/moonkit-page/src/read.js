@@ -1,6 +1,6 @@
 // Reads the page: its text, and the elements that can be used, numbered. The
 // elements are kept here, not marked in the page, so nothing on it changes.
-(function (secret, snapshot, token, most, longest) {
+(function (fields, snapshot, token, most, longest) {
   "use strict";
   var usable = [
     "a[href]", "button", "input:not([type=hidden])", "select", "textarea", "summary",
@@ -31,7 +31,7 @@
     root.querySelectorAll("*").forEach(function (element) {
       if (element.matches(usable)) found.push(element);
       // Remembered even when it is not listed, for when the page shows it.
-      if (element.type === "password") secret(element);
+      if (element.type === "password") fields.secret(element);
       if (!element.shadowRoot) return;
       shadows.push(element);
       visit(element.shadowRoot);
@@ -42,6 +42,8 @@
   var shown = function (element) {
     var rect = element.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1) return null;
+    // In a closed `details`, it has a size and is not drawn.
+    if (element.checkVisibility && !element.checkVisibility()) return null;
     var style = getComputedStyle(element);
     return style.visibility === "visible" && style.display !== "none" && !element.closest("[inert]") ? rect : null;
   };
@@ -57,16 +59,11 @@
     return roles[tag] || tag;
   };
   var nameOf = function (element) {
-    var by = (element.getAttribute("aria-labelledby") || "").split(/\s+/).map(function (id) {
-      var label = id && element.getRootNode().getElementById(id);
-      return label ? label.textContent : "";
-    }).join(" ");
-    var labels = Array.from(element.labels || []).map(function (label) { return label.innerText; }).join(" ");
     var button = element.localName === "input" && inputs[element.type] === "button" ? element.value : "";
     var field = /^(input|select|textarea)$/.test(element.localName) || element.isContentEditable;
     var picture = element.querySelector("img[alt], svg title");
     var names = [
-      by, element.getAttribute("aria-label"), labels, button, field ? "" : element.innerText, element.placeholder,
+      fields.named(element), element.getAttribute("aria-label"), fields.labelled(element), button, field ? "" : element.innerText, element.placeholder,
       element.title, element.alt, picture && (picture.alt || picture.textContent), element.getAttribute("name"),
     ];
     for (var index = 0; index < names.length; index += 1) {
@@ -100,13 +97,13 @@
   var valueOf = function (element) {
     var tag = element.localName;
     if (tag === "select") {
-      if (secret(element)) return element.value ? "secret" : null;
+      if (fields.secret(element)) return element.value ? "secret" : null;
       return { shown: cut(Array.from(element.selectedOptions).map(function (one) { return one.label; }).join(", "), 400) };
     }
     if (element.isContentEditable) return { shown: cut(element.innerText, 400) };
     if (tag !== "textarea" && !(tag === "input" && !/^(button|checkbox|radio)$/.test(inputs[element.type]))) return null;
     if (!element.value) return null;
-    if (secret(element)) return "secret";
+    if (fields.secret(element)) return "secret";
     return { shown: cut(element.value, 400) };
   };
   var checkedOf = function (element) {

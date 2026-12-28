@@ -4,7 +4,7 @@ use {
     super::devtools::Browser,
     moonkit_page::{
         Anchor,
-        picker::{self, Report},
+        picker::{self, Mode, Report},
     },
 };
 
@@ -168,4 +168,42 @@ fn the_html_of_the_whole_page_has_no_tokens() {
     assert_eq!(on.tag(), "html", "below the body is the page itself");
     assert!(on.html().contains("csrf-token") && on.html().contains("<iframe"));
     assert!(!on.html().contains("SECRET"), "{on:?}");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_quote_is_picked_once() {
+    let html = "<style>body { margin: 0; font: 20px monospace }</style><p style='margin:0'>Some words to quote</p>
+        <button id=go style='user-select:none;width:200px;height:50px'>Go</button>";
+    let mut browser = picking("quote-once", html);
+    browser.drag((2, 12), (110, 12));
+    let Some(Report::Picked { anchor, .. }) = Report::parse(&browser.run("posted.pop()")) else {
+        panic!("not a pick");
+    };
+    assert!(matches!(anchor, Anchor::Selection(_)), "{anchor:?}");
+    let next = pick(&mut browser, 100, 50);
+    assert!(
+        matches!(&next, Anchor::Element(on) if on.selector() == "#go"),
+        "{next:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn every_script_answers_with_a_string() {
+    let mut browser = Browser::open("answers", "<p>Hi</p>");
+    let start = picker::start([]);
+    let on = [
+        start.as_str(),
+        picker::mode(Mode::Region),
+        picker::mode(Mode::Pick),
+        picker::reveal(),
+        picker::stop(),
+        // Nothing is on any more.
+        picker::reveal(),
+        picker::stop(),
+    ];
+    for script in on {
+        assert_eq!(browser.run(&format!("({script}) === ''")), "true");
+    }
 }

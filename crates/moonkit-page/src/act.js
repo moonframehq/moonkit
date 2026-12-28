@@ -22,10 +22,9 @@
     for (; node; node = node.parentNode || node.host) if (node === outer) return true;
     return false;
   };
-  // Where it shows in the window, and what a click in the middle of that
+  // Where `rect` shows in the window, and what a click in the middle of that
   // reaches, inside open shadow roots too. Null when none of it shows.
-  var look = function () {
-    var rect = element.getBoundingClientRect();
+  var spotIn = function (rect) {
     var left = Math.max(0, rect.left);
     var top = Math.max(0, rect.top);
     var width = Math.min(window.innerWidth, rect.right) - left;
@@ -45,20 +44,26 @@
     var free = !!reached && !framed && [element].concat(Array.from(element.labels || [])).some(function (one) {
       return holds(one, reached);
     });
-    return {
-      rect: { x: left, y: top, width: width, height: height },
-      x: x, y: y, reached: reached, free: free,
-      whole: rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight && rect.right <= window.innerWidth,
-    };
+    return { rect: { x: left, y: top, width: width, height: height }, x: x, y: y, reached: reached, free: free };
+  };
+  // The middle of a link that wraps can be on the words around it, so each of
+  // its lines is looked at too.
+  var look = function () {
+    var spots = [element.getBoundingClientRect()].concat(Array.from(element.getClientRects())).map(spotIn).filter(Boolean);
+    return spots.find(function (one) { return one.free; }) || spots[0] || null;
+  };
+  var inWindow = function (rect) {
+    return rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight && rect.right <= window.innerWidth;
   };
 
   var size = element.getBoundingClientRect();
   if (size.width < 1 || size.height < 1 || getComputedStyle(element).visibility !== "visible") return refuse("hidden");
+  if (element.checkVisibility && !element.checkVisibility()) return refuse("hidden");
   if (element.matches(":disabled") || element.getAttribute("aria-disabled") === "true") return refuse("disabled");
   var spot = look();
   // In the window it can still be scrolled out of a panel, or be under a
   // header that stays: the middle of both is where it is most likely free.
-  if (!spot || !spot.whole || !spot.free) {
+  if (!spot || !spot.free || !inWindow(size)) {
     element.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
     spot = look();
   }
@@ -102,7 +107,8 @@
       });
       if (!option || option.disabled) return refuse("no_option");
       element.focus({ preventScroll: true });
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(element, option.value);
+      // Not by its value, which another option can share.
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "selectedIndex").set.call(element, option.index);
     } else if (tag === "textarea" || (tag === "input" && !/^(button|submit|reset|image|checkbox|radio|file|hidden)$/.test(element.type))) {
       if (element.readOnly) return refuse("not_editable");
       element.focus({ preventScroll: true });

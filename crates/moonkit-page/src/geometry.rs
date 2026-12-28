@@ -3,8 +3,9 @@ use {
     serde::{Deserialize, Serialize},
 };
 
-/// Coordinates beyond this are not a real page.
-const MAX: f64 = 10_000_000.;
+/// Coordinates beyond this are not a real page: browsers stop at about 33.5
+/// million pixels, which long virtual lists do reach.
+const MAX: f64 = 40_000_000.;
 
 fn sane(value: f64) -> bool {
     value.is_finite() && value.abs() <= MAX

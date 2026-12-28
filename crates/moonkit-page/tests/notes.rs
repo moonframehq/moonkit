@@ -108,6 +108,8 @@ fn a_selector_is_kept_as_it_is_or_refused() {
 #[test]
 fn a_rectangle_is_always_one() {
     assert!(Rect::new(-5., 0., 1., 1.).is_ok());
+    let tallest = Rect::new(0., 33_554_000., 1., 1.);
+    assert!(tallest.is_ok(), "as far as a browser's page goes");
     for (width, height) in [(0., 5.), (5., -1.), (f64::NAN, 5.), (5., 1e300)] {
         assert!(Rect::new(0., 0., width, height).is_err());
     }
@@ -153,13 +155,13 @@ fn markers_arrive_as_data() {
         Note::new(odd, "This").unwrap(),
     ];
     let script = picker::start(&notes);
-    let (_, markers) = script.rsplit_once("}), ").unwrap();
+    let (_, markers) = script.rsplit_once("})(), ").unwrap();
     let markers: Value = serde_json::from_str(markers.strip_suffix(')').unwrap()).unwrap();
     assert_eq!(markers, json!([{ "number": 2, "selector": selector }]));
 
     let region = Note::new(anchor(region()), "Tight").unwrap();
     let script = picker::start([&region]);
-    let (_, markers) = script.rsplit_once("}), ").unwrap();
+    let (_, markers) = script.rsplit_once("})(), ").unwrap();
     let markers: Value = serde_json::from_str(markers.strip_suffix(')').unwrap()).unwrap();
     let rect = json!({ "x": 5., "y": 407., "width": 200., "height": 90. });
     assert_eq!(markers, json!([{ "number": 1, "rect": rect }]));

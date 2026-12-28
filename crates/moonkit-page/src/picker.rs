@@ -2,8 +2,12 @@
 //!
 //! [`start`] puts the picker over the page, and [`stop`] takes it away. What
 //! the person picks arrives as a message through `window.ipc.postMessage`,
-//! as wry gives a page, or whatever the app defines under that name. Read each
-//! with [`Report::parse`].
+//! as wry gives a page, or whatever the app defines under that name. It must be
+//! in the world the script runs in: with [`Scripts::Isolated`](crate::Scripts::Isolated), the app
+//! defines it there. Read each message with [`Report::parse`].
+//!
+//! Every script here answers with an empty string, as
+//! [`Page::evaluate`](crate::Page::evaluate) promises one.
 //!
 //! The picker hides itself for a picture of what was picked: run [`reveal`]
 //! once it is taken. It comes back by itself after two seconds.
@@ -24,7 +28,7 @@ use {
 };
 
 const SCRIPT: &str = include_str!("picker.js");
-const SECRET: &str = include_str!("secret.js");
+const FIELDS: &str = include_str!("fields.js");
 /// Longer messages are dropped unread.
 const MAX_MESSAGE: usize = 64 * 1024;
 
@@ -39,7 +43,8 @@ pub enum Mode {
 }
 
 /// Starts picking, or starts again with other notes. `notes` are marked on the
-/// page with their number, from one.
+/// page with their number, from one. It always starts in [`Mode::Pick`]: run
+/// [`mode`] after it for another, also when starting again.
 #[must_use]
 pub fn start<'a>(notes: impl IntoIterator<Item = &'a Note>) -> String {
     let markers: Vec<Marker<'_>> = notes
@@ -49,24 +54,24 @@ pub fn start<'a>(notes: impl IntoIterator<Item = &'a Note>) -> String {
         .collect();
     // JSON is a JavaScript expression, so the markers arrive as data.
     let markers = serde_json::json!(markers);
-    format!("{}({}, {markers})", SCRIPT.trim(), SECRET.trim())
+    format!("{}({}, {markers})", SCRIPT.trim(), FIELDS.trim())
 }
 
 #[must_use]
 pub fn stop() -> &'static str {
-    "window.__moonkitPicker && window.__moonkitPicker.disarm()"
+    "(window.__moonkitPicker && window.__moonkitPicker.disarm(), \"\")"
 }
 
 #[must_use]
 pub fn reveal() -> &'static str {
-    "window.__moonkitPicker && window.__moonkitPicker.reveal()"
+    "(window.__moonkitPicker && window.__moonkitPicker.reveal(), \"\")"
 }
 
 #[must_use]
 pub fn mode(mode: Mode) -> &'static str {
     match mode {
-        Mode::Pick => "window.__moonkitPicker && window.__moonkitPicker.mode(\"pick\")",
-        Mode::Region => "window.__moonkitPicker && window.__moonkitPicker.mode(\"region\")",
+        Mode::Pick => "(window.__moonkitPicker && window.__moonkitPicker.mode(\"pick\"), \"\")",
+        Mode::Region => "(window.__moonkitPicker && window.__moonkitPicker.mode(\"region\"), \"\")",
     }
 }
 

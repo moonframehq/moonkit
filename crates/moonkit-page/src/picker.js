@@ -2,7 +2,7 @@
 // numbered notes there are already. It reports what the user picks: an element,
 // a text selection, or a region drawn over the page. The notes are written in
 // the app, where the page cannot read them.
-(function (secret, markers) {
+(function (fields, markers) {
   "use strict";
   var previous = window.__moonkitPicker;
   // Markers already on screen before this run keep still; only a newly
@@ -90,7 +90,7 @@
   };
 
   var textOf = function (element, limit) {
-    if (element.localName === "textarea" && secret(element)) return "";
+    if (element.localName === "textarea" && fields.secret(element)) return "";
     // Only what has no innerText, such as a drawing, says all that is in it.
     var text = element.innerText === undefined ? element.textContent : element.innerText;
     return cut(String(text || "").replace(/\s+/g, " ").trim(), limit);
@@ -110,7 +110,7 @@
       if (one.localName === "meta") twin.removeAttribute("content");
       if (one.localName === "iframe") twin.removeAttribute("srcdoc");
       var field = /^(input|select|textarea|button)$/.test(one.localName);
-      if (!field || (one.type !== "hidden" && !secret(one))) return;
+      if (!field || (one.type !== "hidden" && !fields.secret(one))) return;
       Array.from(twin.attributes).forEach(function (attribute) {
         if (attribute.name === "value" || /^data-/.test(attribute.name)) twin.removeAttribute(attribute.name);
       });
@@ -296,6 +296,9 @@
       if (event.type === "mousedown") event.preventDefault();
       return;
     }
+    // The last quote is picked already. A press on what can't be selected
+    // leaves it selected, and would pick it again.
+    if (event.button === 0) window.getSelection().removeAllRanges();
     event.stopPropagation();
     event.stopImmediatePropagation();
   };
@@ -399,7 +402,7 @@
   window.addEventListener("resize", redraw, true);
   drawMarkers();
   // Remembered for when the page shows them.
-  document.querySelectorAll("input[type=password]").forEach(secret);
+  document.querySelectorAll("input[type=password]").forEach(fields.secret);
 
   window.__moonkitPicker = {
     get popped() { return popped; },
@@ -422,4 +425,5 @@
     },
     host: host,
   };
+  return "";
 })

@@ -84,6 +84,14 @@ impl Browser {
         self.release(x, y);
     }
 
+    /// A person's drag, which selects text.
+    pub fn drag(&mut self, from: (u32, u32), to: (u32, u32)) {
+        self.mouse("mouseMoved", "none", from.0, from.1);
+        self.mouse("mousePressed", "left", from.0, from.1);
+        self.mouse("mouseMoved", "left", to.0, to.1);
+        self.release(to.0, to.1);
+    }
+
     /// Lets the button go there.
     pub fn release(&mut self, x: u32, y: u32) {
         self.mouse("mouseReleased", "left", x, y);

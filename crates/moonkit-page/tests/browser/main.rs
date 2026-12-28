@@ -484,3 +484,78 @@ fn long_text_says_it_was_cut() {
     let (snapshot, ..) = act("short", "<p>All of it</p>", &[], "0");
     assert_eq!(snapshot.text, "All of it");
 }
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_link_that_wraps_is_clicked_on_one_of_its_lines() {
+    let html = r##"<p style="width:300px;font:16px/20px monospace;margin:0">aaaaaaaaaaaaaaaaaaaaaaaa
+        <a href="#x" onclick="this.dataset.hit = 1" id=wraps>link go</a> bbbb</p>"##;
+    let steps = [("s1e1", Action::Locate), ("s1e1", Action::Click)];
+    let check = "[wraps.getClientRects().length, wraps.dataset.hit].join()";
+    let (_, outcomes, hit) = act("wraps", html, &steps, check);
+    assert!(outcomes.iter().all(done), "{outcomes:?}");
+    assert_eq!(hit, "2,1");
+    let Outcome::Done(rect) = &outcomes[0] else {
+        panic!("not found");
+    };
+    assert!(rect.height() < 30., "one line, whose middle is the link");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_list_picks_the_option_that_was_named() {
+    let html =
+        "<select id=list><option value=x>One<option value=x>Two<option value=y>Three</select>";
+    let (_, outcomes, picked) = act(
+        "same-value",
+        html,
+        &[("s1e1", fill("Two"))],
+        "list.selectedOptions[0].label",
+    );
+    assert!(done(&outcomes[0]));
+    assert_eq!(picked, "Two");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn what_is_in_closed_details_cannot_be_used() {
+    let html = "<details><summary>More</summary><button>Inside</button></details>
+        <details open id=open><summary>Less</summary><button>Shown</button></details>";
+    let mut reader = Reader::default();
+    let read = reader.read();
+    let click = Action::Click.on(&reader, id("s1e3"));
+    let close = "document.getElementById('open').open = false";
+    let answers = run("details", html, &[read.script(), close, click.script()]);
+    let names: Vec<_> = read
+        .read(&answers[0])
+        .unwrap()
+        .elements
+        .into_iter()
+        .map(|element| element.name)
+        .collect();
+    assert_eq!(names, ["More", "Less", "Shown"]);
+    let click = click.read(&answers[2]).unwrap();
+    assert_eq!(click, Outcome::Refused(Refusal::Hidden), "closed since");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_list_is_named_without_its_options() {
+    let html = "<label>Size <select><option>Small<option>Large</select> of shirt</label>
+        <label>Sign in with <span><select><option>Password<option>Email</select></span></label>";
+    let (snapshot, ..) = act("list-name", html, &[], "0");
+    let lines: Vec<String> = snapshot.elements.iter().map(ToString::to_string).collect();
+    assert_eq!(lines, [
+        r#"[s1e1] combobox "Size of shirt" = "Small""#,
+        r#"[s1e2] combobox "Sign in with" = "Password""#,
+    ]);
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_very_tall_page_is_read() {
+    let html = "<div style=height:15000000px></div><button>End</button>";
+    let (snapshot, ..) = act("tall", html, &[], "0");
+    assert!(snapshot.size.height() > 15_000_000.);
+    assert_eq!(snapshot.elements[0].name, "End");
+}
