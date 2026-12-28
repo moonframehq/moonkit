@@ -314,7 +314,7 @@ fn picks_scrolls_and_leaves_no_trace() {
         panic!("not a pick: {}", answers[1]);
     };
     assert!(shot.is_some());
-    assert!(matches!(anchor, moonkit_page::Anchor::Element { selector, .. } if selector == "#go"));
+    assert!(matches!(anchor, moonkit_page::Anchor::Element(on) if on.selector() == "#go"));
     assert_eq!(scroll.read(&answers[3]).unwrap().y(), 250.);
     assert_eq!(
         answers[4], "Test2",

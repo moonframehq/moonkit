@@ -68,7 +68,7 @@ pub use {
     call::Call,
     error::{Error, Result},
     geometry::{Point, Rect, Size},
-    note::{Anchor, Covered, Note},
+    note::{Anchor, Covered, ElementAnchor, Note, RegionAnchor, SelectionAnchor, SentAnchor},
     page::{Abilities, Done, Page, PageExt, Scripts},
     prompt::{Noted, prompt},
     read::{Element, ElementId, Reader, Snapshot, Value},

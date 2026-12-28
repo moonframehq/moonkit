@@ -10,8 +10,8 @@
 
 use {
     crate::{
-        Anchor, Covered, Note, Point, Rect, Size,
-        clean::{self, line},
+        Anchor, Covered, ElementAnchor, Note, Point, Rect, RegionAnchor, SelectionAnchor,
+        SentAnchor, Size,
     },
     serde::Deserialize,
 };
@@ -19,11 +19,6 @@ use {
 const SCRIPT: &str = include_str!("picker.js");
 /// Longer messages are dropped unread.
 const MAX_MESSAGE: usize = 64 * 1024;
-/// Elements a region lists.
-const MAX_COVERED: usize = 8;
-const MAX_SELECTOR: usize = 4000;
-const MAX_SUMMARY: usize = 300;
-const MAX_DATA: usize = 8 * 1024;
 
 /// What a press and a drag do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,15 +62,21 @@ pub fn mode(mode: Mode) -> &'static str {
 }
 
 fn marker(number: usize, anchor: &Anchor) -> Option<serde_json::Value> {
+    let at = |selector: &str| {
+        (!selector.is_empty())
+            .then(|| serde_json::json!({ "number": number, "selector": selector }))
+    };
     match anchor {
-        Anchor::Element { selector, .. } | Anchor::Selection { selector, .. } => (!selector
-            .is_empty())
-        .then(|| serde_json::json!({ "number": number, "selector": selector })),
-        Anchor::Region { rect, .. } => Some(serde_json::json!({
-            "number": number,
-            "rect": { "x": rect.x(), "y": rect.y(), "width": rect.width(), "height": rect.height() },
-        })),
-        Anchor::Page | Anchor::Sent { .. } => None,
+        Anchor::Element(on) => at(on.selector()),
+        Anchor::Selection(on) => at(on.selector()),
+        Anchor::Region(region) => {
+            let rect = region.rect();
+            Some(serde_json::json!({
+                "number": number,
+                "rect": { "x": rect.x(), "y": rect.y(), "width": rect.width(), "height": rect.height() },
+            }))
+        },
+        Anchor::Page | Anchor::Sent(_) => None,
     }
 }
 
@@ -105,7 +106,9 @@ impl Report {
         }
         match serde_json::from_str(message).ok()? {
             Message::Cancel => Some(Self::Cancelled),
-            Message::Send { summary, data } => sent(&summary, &data).map(Self::Sent),
+            Message::Send { summary, data } => {
+                SentAnchor::new(&summary, &data).map(|sent| Self::Sent(Anchor::Sent(sent)))
+            },
             Message::Pick { target } => {
                 let (anchor, shot) = target.read()?;
                 Some(Self::Picked { anchor, shot })
@@ -174,13 +177,8 @@ impl Target {
                 html,
                 rect,
             } => {
-                let anchor = Anchor::Element {
-                    selector: exact(selector)?,
-                    tag: clean::word(&tag),
-                    text: line(&text, 300),
-                    html: line(&html, 2000),
-                };
-                (anchor, rect)
+                let anchor = ElementAnchor::new(selector, &tag, &text, &html)?;
+                (Anchor::Element(anchor), rect)
             },
             Self::Selection {
                 selector,
@@ -188,12 +186,8 @@ impl Target {
                 quote,
                 rect,
             } => {
-                let anchor = Anchor::Selection {
-                    selector: exact(selector)?,
-                    tag: clean::word(&tag),
-                    quote: line(&quote, 1000),
-                };
-                (anchor, rect)
+                let anchor = SelectionAnchor::new(selector, &tag, &quote)?;
+                (Anchor::Selection(anchor), rect)
             },
             Self::Region {
                 rect,
@@ -203,49 +197,12 @@ impl Target {
                 covers,
                 text,
             } => {
-                let covered = |raw: RawCovered| {
-                    Some(Covered {
-                        selector: exact(raw.selector)?,
-                        tag: clean::word(&raw.tag),
-                        text: line(&raw.text, 120),
-                    })
-                };
-                let anchor = Anchor::Region {
-                    rect: rect.offset(scroll),
-                    viewport,
-                    container: exact(container)?,
-                    covers: covers
-                        .into_iter()
-                        .take(MAX_COVERED)
-                        .filter_map(covered)
-                        .collect(),
-                    text: line(&text, 600),
-                };
-                (anchor, Some(rect))
+                let covers = covers
+                    .into_iter()
+                    .map(|raw| Covered::new(raw.selector, &raw.tag, &raw.text));
+                let anchor = RegionAnchor::new(rect, scroll, viewport, container, covers, &text)?;
+                (Anchor::Region(anchor), Some(rect))
             },
         })
     }
-}
-
-/// A selector as it came, as a cleaned one could name another element. The
-/// picker escapes what [`line`] would change, so any other is not its own.
-fn exact(selector: String) -> Option<String> {
-    (line(&selector, MAX_SELECTOR) == selector).then_some(selector)
-}
-
-/// Too much data is refused rather than cut into JSON that does not parse.
-fn sent(summary: &str, data: &serde_json::Value) -> Option<Anchor> {
-    let summary = line(summary, MAX_SUMMARY);
-    let data = if data.is_null() {
-        String::new()
-    } else {
-        data.to_string()
-    };
-    if data.len() > MAX_DATA || (summary.is_empty() && data.is_empty()) {
-        return None;
-    }
-    Some(Anchor::Sent {
-        summary,
-        data: clean::raw(&data),
-    })
 }

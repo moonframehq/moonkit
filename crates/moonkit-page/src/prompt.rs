@@ -32,32 +32,21 @@ pub fn prompt(opening: &str, notes: &[Noted<'_>], closing: &str) -> String {
 
 fn write_note(out: &mut String, number: usize, noted: &Noted<'_>) -> std::fmt::Result {
     match noted.note.anchor() {
-        Anchor::Element {
-            selector,
-            tag,
-            text,
-            html,
-        } => {
-            writeln!(out, "\n{number}. On <{tag}> at {}", code(selector))?;
-            quoted(out, text)?;
-            fenced(out, "HTML", "html", html)?;
+        Anchor::Element(on) => {
+            let at = code(on.selector());
+            writeln!(out, "\n{number}. On <{}> at {at}", on.tag())?;
+            quoted(out, on.text())?;
+            fenced(out, "HTML", "html", on.html())?;
         },
-        Anchor::Selection {
-            selector,
-            tag,
-            quote,
-        } => writeln!(
+        Anchor::Selection(on) => writeln!(
             out,
-            "\n{number}. On the selected text {quote:?} in <{tag}> at {}",
-            code(selector)
+            "\n{number}. On the selected text {:?} in <{}> at {}",
+            on.quote(),
+            on.tag(),
+            code(on.selector())
         )?,
-        Anchor::Region {
-            rect,
-            viewport,
-            container,
-            covers,
-            text,
-        } => {
+        Anchor::Region(region) => {
+            let (rect, viewport) = (region.rect(), region.viewport());
             writeln!(
                 out,
                 "\n{number}. On a region the user drew: {:.0}\u{d7}{:.0} px at ({:.0}, {:.0}) on the page, in a {:.0}\u{d7}{:.0} view",
@@ -68,31 +57,27 @@ fn write_note(out: &mut String, number: usize, noted: &Noted<'_>) -> std::fmt::R
                 viewport.width(),
                 viewport.height()
             )?;
-            if !container.is_empty() {
-                writeln!(out, "   Inside: {}", code(container))?;
+            if !region.container().is_empty() {
+                writeln!(out, "   Inside: {}", code(region.container()))?;
             }
-            for covered in covers {
-                write!(
-                    out,
-                    "   Covers: <{}> at {}",
-                    covered.tag,
-                    code(&covered.selector)
-                )?;
-                if !covered.text.is_empty() {
-                    write!(out, " {:?}", covered.text)?;
+            for covered in region.covers() {
+                let at = code(covered.selector());
+                write!(out, "   Covers: <{}> at {at}", covered.tag())?;
+                if !covered.text().is_empty() {
+                    write!(out, " {:?}", covered.text())?;
                 }
                 out.push('\n');
             }
-            quoted(out, text)?;
+            quoted(out, region.text())?;
         },
         Anchor::Page => writeln!(out, "\n{number}. On the page as a whole")?,
-        Anchor::Sent { summary, data } => {
+        Anchor::Sent(sent) => {
             write!(out, "\n{number}. The page sent a result")?;
-            if !summary.is_empty() {
-                write!(out, ": {summary:?}")?;
+            if !sent.summary().is_empty() {
+                write!(out, ": {:?}", sent.summary())?;
             }
             out.push('\n');
-            fenced(out, "Data", "json", data)?;
+            fenced(out, "Data", "json", sent.data())?;
         },
     }
     if let Some(picture) = noted.picture {

@@ -56,10 +56,10 @@ fn what_a_page_posts_is_checked() {
         Report::parse(r#"{"kind":"cancel"}"#),
         Some(Report::Cancelled)
     );
-    let Anchor::Element { tag, text, .. } = button("<b>") else {
+    let Anchor::Element(on) = button("<b>") else {
         panic!("not an element");
     };
-    assert_eq!((tag.as_str(), text.as_str()), ("button", "Go now"));
+    assert_eq!((on.tag(), on.text()), ("button", "Go now"));
 
     for wrong in ["", "[]", r#"{"kind":"pick"}"#, r#"{"kind":"run"}"#] {
         assert_eq!(Report::parse(wrong), None, "{wrong}");
@@ -79,11 +79,11 @@ fn a_region_is_placed_on_the_page_and_its_picture_in_the_viewport() {
         panic!("not a pick");
     };
     assert_eq!(shot.map(Rect::y), Some(7.));
-    let Anchor::Region { rect, covers, .. } = anchor else {
+    let Anchor::Region(region) = anchor else {
         panic!("not a region");
     };
-    assert_eq!(rect.y(), 407.);
-    assert_eq!(covers.len(), 8);
+    assert_eq!(region.rect().y(), 407.);
+    assert_eq!(region.covers().len(), 8);
 }
 
 #[test]
@@ -99,10 +99,10 @@ fn a_selector_is_kept_as_it_is_or_refused() {
     }
     let mut region = region();
     region["covers"][0]["selector"] = json!("#a\u{a0}b");
-    let Anchor::Region { covers, .. } = anchor(region) else {
+    let Anchor::Region(region) = anchor(region) else {
         panic!("not a region");
     };
-    assert_eq!(covers.len(), 7);
+    assert_eq!(region.covers().len(), 7);
 }
 
 #[test]
@@ -129,12 +129,9 @@ fn a_note_says_something() {
 #[test]
 fn markers_arrive_as_data() {
     let selector = "a[title=\"x'); alert(1) //\"]";
-    let odd = Anchor::Element {
-        selector: selector.to_owned(),
-        tag: "a".to_owned(),
-        text: String::new(),
-        html: String::new(),
-    };
+    let odd = anchor(
+        json!({ "kind": "element", "selector": selector, "tag": "A", "text": "", "html": "" }),
+    );
     let notes = [
         Note::new(Anchor::Page, "All").unwrap(),
         Note::new(odd, "This").unwrap(),
