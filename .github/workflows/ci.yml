@@ -47,3 +47,8 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test --locked --workspace --all-features
+      - name: moonkit-page in Chrome
+        if: matrix.os == 'ubuntu-24.04'
+        run: cargo test --locked --package moonkit-page --test browser -- --ignored
+        env:
+          MOONKIT_BROWSER: google-chrome
