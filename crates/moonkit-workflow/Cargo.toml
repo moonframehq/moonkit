@@ -1,0 +1,24 @@
+[package]
+description            = "Workflows: steps and the links between them, checked, and where a run of one stands, with no clock, database or UI"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonkit-workflow"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# `luau`: runs the code steps agents write, in a sandbox.
+luau = ["dep:mlua"]
+
+[dependencies]
+mlua                   = { optional = true, workspace = true }
+moonkit-time.workspace = true
+serde.workspace        = true
+serde_json.workspace   = true
+thiserror.workspace    = true
