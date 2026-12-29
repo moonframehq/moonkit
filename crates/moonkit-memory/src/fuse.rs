@@ -1,7 +1,7 @@
 //! Several rankings of the same things, joined into one.
 
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     hash::Hash,
 };
 
@@ -11,7 +11,7 @@ pub const RANK_CONSTANT: u32 = 60;
 
 /// Joins `rankings`, each a weight and its keys from best to worst, with
 /// Reciprocal Rank Fusion: a key scores `weight / (constant + place)` for each
-/// ranking that holds it, the best being at place 1. The best comes first,
+/// ranking that holds it, by its first place there, the best being at place 1. The best comes first,
 /// and of equal ones the first seen, so the order is always the same.
 ///
 /// It looks at places alone, so scores that cannot be compared, such as those
@@ -25,7 +25,11 @@ where
     let mut fused: Vec<(K, f32)> = Vec::new();
     let mut places: HashMap<K, usize> = HashMap::new();
     for (weight, ranking) in rankings {
+        let mut held = HashSet::new();
         for (index, key) in ranking.into_iter().enumerate() {
+            if !held.insert(key.clone()) {
+                continue;
+            }
             let score = weight / (constant as f32 + index as f32 + 1.0);
             match places.entry(key) {
                 Entry::Occupied(place) => {

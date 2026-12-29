@@ -165,6 +165,18 @@ fn accents_do_not_make_two_keywords_of_one() {
 }
 
 #[test]
+fn a_word_of_a_note_counts_for_one_keyword() {
+    for (prompt, note) in [
+        ("log the logs", "read the logs, then the logs"),
+        ("rust_log rust", "set rust_log"),
+    ] {
+        assert!(!Keywords::new(prompt).unwrap().bear([note]), "{prompt}");
+    }
+    let keywords = Keywords::new("log logs").unwrap();
+    assert!(keywords.bear(["logs of the logger"]));
+}
+
+#[test]
 fn a_prompt_of_one_keyword_needs_only_that_one() {
     let keywords = Keywords::new("what about quic?").unwrap();
     assert!(keywords.bear(["The relay speaks QUIC"]));

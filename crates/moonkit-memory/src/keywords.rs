@@ -3,6 +3,7 @@
 
 use {
     crate::{Query, query::words},
+    std::{cmp::Reverse, collections::HashSet},
     unicode_normalization::{UnicodeNormalization, char::is_combining_mark},
 };
 
@@ -48,17 +49,22 @@ fn tokens(text: &str) -> impl Iterator<Item = String> {
         .map(folded)
 }
 
-/// Whether `held` has the tokens of `keyword` side by side, the last as the
-/// start of one: what FTS5 finds for `"rust_log"*`.
-fn holds(held: &[String], keyword: &[String]) -> bool {
-    let Some((last, first)) = keyword.split_last() else {
-        return false;
-    };
-    held.windows(keyword.len()).any(|window| {
-        window
-            .split_last()
-            .is_some_and(|(end, start)| start == first && end.starts_with(last.as_str()))
-    })
+/// Where `held` first has the tokens of `keyword` side by side, the last as
+/// the start of one, as FTS5 finds `"rust_log"*`, using no word in `used`.
+fn found<'a>(
+    held: &'a [Vec<String>],
+    keyword: &[String],
+    used: &HashSet<&str>,
+) -> Option<&'a [String]> {
+    let (last, first) = keyword.split_last()?;
+    held.iter()
+        .flat_map(|field| field.windows(keyword.len()))
+        .find(|window| {
+            window
+                .split_last()
+                .is_some_and(|(end, start)| start == first && end.starts_with(last.as_str()))
+                && window.iter().all(|word| !used.contains(word.as_str()))
+        })
 }
 
 /// The words that say what a prompt is about: lowercase, each once, in order,
@@ -106,7 +112,8 @@ impl Keywords {
     }
 
     /// Whether a note with these `fields`, such as its name and its text,
-    /// holds at least two of the keywords, or the only one there is.
+    /// holds at least two of the keywords, or the only one there is. A word
+    /// counts for one keyword, so `logs` is not both `log` and `logs`.
     ///
     /// Words match as in an FTS5 table with the default `unicode61`
     /// tokenizer, so a note that [`query`](Keywords::query) finds by a word
@@ -117,15 +124,22 @@ impl Keywords {
             .into_iter()
             .map(|field| tokens(field).collect())
             .collect();
-        let found = self
+        // The longest first: `logs` can be only itself, `log` many words.
+        let mut keywords: Vec<Vec<String>> = self
             .words
             .iter()
-            .filter(|keyword| {
-                let keyword: Vec<String> = tokens(keyword).collect();
-                held.iter().any(|field| holds(field, &keyword))
-            })
-            .take(NEEDED)
-            .count();
-        found >= self.words.len().min(NEEDED)
+            .map(|keyword| tokens(keyword).collect())
+            .collect();
+        keywords.sort_by_key(|keyword| Reverse(keyword.iter().map(String::len).sum::<usize>()));
+        let mut used = HashSet::new();
+        let mut count = 0;
+        for keyword in &keywords {
+            let Some(window) = found(&held, keyword, &used) else {
+                continue;
+            };
+            used.extend(window.iter().map(String::as_str));
+            count += 1;
+        }
+        count >= self.words.len().min(NEEDED)
     }
 }

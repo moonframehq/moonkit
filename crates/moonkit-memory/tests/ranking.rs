@@ -36,6 +36,19 @@ fn what_two_rankings_agree_on_comes_first() {
 }
 
 #[test]
+fn a_key_scores_once_in_a_ranking_by_its_first_place() {
+    let fused = fuse(
+        [(1.0, vec!["a", "a", "a"]), (1.0, vec!["b", "c"])],
+        RANK_CONSTANT,
+    );
+    assert_eq!(fused, [
+        ("a", 1.0 / 61.0),
+        ("b", 1.0 / 61.0),
+        ("c", 1.0 / 62.0)
+    ]);
+}
+
+#[test]
 fn a_heavier_ranking_decides() {
     let fused = fuse([(0.3, ["a"]), (0.7, ["b"])], RANK_CONSTANT);
     assert_eq!(keys(fused), ["b", "a"]);
