@@ -170,3 +170,12 @@ fn words_that_only_start_as_a_secret_are_not_one() {
         assert!(!has_secret(text), "{text}");
     }
 }
+
+#[test]
+fn a_long_run_of_separators_is_checked_in_one_pass() {
+    // Reading the rest of the word at each separator would take minutes.
+    for part in [":", "=", "=)", "a:", "\"="] {
+        let text = part.repeat(1 << 19);
+        assert!(!has_secret(&text), "{part}");
+    }
+}

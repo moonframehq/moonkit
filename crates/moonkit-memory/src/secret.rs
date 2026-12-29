@@ -74,17 +74,21 @@ fn token(piece: &str) -> bool {
 fn assigned(word: &str, after: &[&str]) -> bool {
     let next = |index: usize| after.get(index).copied().unwrap_or_default();
     let joined = word.match_indices(['=', ':']).any(|(at, mark)| {
+        // The name is checked before the value is read: a word may be a long
+        // run of separators, each with the rest of it as its value.
         let (name, value) = word.split_at(at);
         let value = value.get(mark.len()..).unwrap_or_default();
         // A quote or bracket that closes what holds the field is no value.
-        let bare = value.trim_end_matches(|c| !token_char(c)).is_empty()
-            && value.chars().count() < SHORTEST;
+        if !named(name, mark == "=") {
+            return false;
+        }
+        let bare = value.chars().nth(SHORTEST - 1).is_none() && !value.contains(token_char);
         let value = if bare {
             next(0)
         } else {
             value
         };
-        named(name, mark == "=") && long(value)
+        long(value)
     });
     if joined {
         return true;
@@ -138,7 +142,7 @@ fn long(value: &str) -> bool {
     let Some(quote @ ('"' | '\'')) = value.chars().next() else {
         // Only what closes or separates the field around it is left out.
         let value = value.trim_end_matches([',', ';', ')', ']', '}', '"', '\'']);
-        return value.chars().count() >= SHORTEST;
+        return value.chars().nth(SHORTEST - 1).is_some();
     };
     let inside = value.trim_start_matches(quote);
     // Two quotes are an empty value when the field ends there.
@@ -147,15 +151,15 @@ fn long(value: &str) -> bool {
         return false;
     }
     let mut chars = inside.chars();
-    let mut length = 0;
-    while let Some(c) = chars.next() {
-        if c == quote {
-            break;
+    for _ in 0..SHORTEST {
+        match chars.next() {
+            None => return false,
+            Some(c) if c == quote => return false,
+            Some('\\') => {
+                chars.next();
+            },
+            Some(_) => {},
         }
-        if c == '\\' {
-            chars.next();
-        }
-        length += 1;
     }
-    length >= SHORTEST
+    true
 }
