@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use {
-    moonkit_workflow::{Branch, Condition, Error, Results, Template, actions::Ask},
+    moonkit_workflow::{Branch, Condition, Error, Results, Template, ValueError, actions::Ask},
     serde_json::{Value, json},
 };
 
@@ -34,7 +34,10 @@ fn a_template_takes_text_as_it_is_and_the_rest_as_json() {
 #[test]
 fn a_template_never_leaves_a_hole() {
     let missing = "find.nothing".parse().unwrap();
-    assert_eq!(render("{{find.nothing}}"), Err(Error::Missing(missing)));
+    assert_eq!(
+        render("{{find.nothing}}"),
+        Err(Error::Value(ValueError::Missing(missing)))
+    );
     assert!(render("{{find.tags.7}}").is_err());
     assert!(render("{{find.tags.bug}}").is_err());
 }
@@ -64,7 +67,7 @@ fn what_a_step_fetched_cannot_leave_its_marks_in_a_prompt() {
     assert_eq!(ask("Say hi").message(&results).unwrap(), "Say hi");
 }
 
-fn asked(value: &str, is: Value) -> Result<Branch, Error> {
+fn asked(value: &str, is: Value) -> Result<Branch, ValueError> {
     let condition = json!({ "value": value, "is": is });
     serde_json::from_value::<Condition>(condition)
         .unwrap()
@@ -99,14 +102,47 @@ fn questions_are_answered() {
 fn a_question_that_makes_no_sense_is_not_a_no() {
     assert!(matches!(
         asked("find.tags", json!({ "above": 1 })),
-        Err(Error::NotANumber(_))
+        Err(ValueError::NotANumber(_))
     ));
     assert!(matches!(
         asked("find.count", json!({ "contains": "3" })),
-        Err(Error::NotAContainer(_))
+        Err(ValueError::NotAContainer(_))
     ));
     assert!(matches!(
         asked("find.gone", json!("empty")),
-        Err(Error::Missing(_))
+        Err(ValueError::Missing(_))
     ));
+}
+
+#[test]
+fn numbers_keep_integer_precision_even_against_float_limits() {
+    for (low, high) in [
+        (
+            json!(9_007_199_254_740_992_u64),
+            json!(9_007_199_254_740_993_u64),
+        ),
+        (
+            json!(9_007_199_254_740_992.0),
+            json!(9_007_199_254_740_993_u64),
+        ),
+        (
+            json!(-9_007_199_254_740_993_i64),
+            json!(-9_007_199_254_740_992.0),
+        ),
+        (json!(i64::MIN), json!(u64::MAX)),
+        (json!(u64::MAX), json!(18_446_744_073_709_551_616.0)),
+        (json!(-0.25), json!(0)),
+        (json!(0), json!(0.25)),
+        (json!(1e80), json!(1e90)),
+    ] {
+        let ask = |value: &Value, is: Value| {
+            let condition: Condition =
+                serde_json::from_value(json!({"value":"input","is":is})).unwrap();
+            condition.ask(&Results::new(value.clone())).unwrap()
+        };
+        assert_eq!(ask(&low, json!({"equals":high})), Branch::No);
+        assert_eq!(ask(&high, json!({"not-equals":low})), Branch::Yes);
+        assert_eq!(ask(&low, json!({"below":high})), Branch::Yes);
+        assert_eq!(ask(&high, json!({"above":low})), Branch::Yes);
+    }
 }

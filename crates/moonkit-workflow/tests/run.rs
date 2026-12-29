@@ -6,7 +6,9 @@ mod common;
 
 use {
     common::{Act, agent, answers, drive, id, morning, notify, question, state, workflow},
-    moonkit_workflow::{Claim, Error, Finish, Outcome, Run, StepState, UnixMillis, Workflow},
+    moonkit_workflow::{
+        Claim, Error, Finish, Outcome, Run, StepState, UnixMillis, ValueError, Workflow,
+    },
     serde_json::{Value, json},
 };
 
@@ -83,7 +85,7 @@ fn a_question_about_what_is_not_there_fails() {
     let (did, outcome) = drive(&mut run, |_| Finish::Done(json!({ "typo": 1 })));
     assert_eq!((did.len(), outcome), (1, Some(Outcome::Failed(id("new")))));
     assert!(
-        matches!(state(&run, "new"), StepState::Failed { why, .. } if why.contains("find.issues"))
+        matches!(state(&run, "new"), StepState::QuestionFailed { why: ValueError::Missing(reference), .. } if reference.to_string() == "find.issues")
     );
 }
 
@@ -254,4 +256,65 @@ fn the_saved_form_of_a_step_stays_as_it_is() {
         let state: StepState = serde_json::from_value(saved.clone()).unwrap();
         assert_eq!(serde_json::to_value(state).unwrap(), saved);
     }
+}
+
+#[test]
+fn running_actions_must_be_settled_before_any_restart() {
+    let flow = workflow(&[notify("send", "x"), agent("other", "x")], &[]);
+    let mut run = Run::new(flow.clone(), Value::Null);
+    run.claim(UnixMillis(1));
+    for from in ["send", "other"] {
+        assert_eq!(
+            run.again(flow.clone(), &id(from)),
+            Err(Error::StillRunning(id("send")))
+        );
+    }
+    run.recover();
+    let next = run.again(flow, &id("other")).unwrap();
+    assert_eq!(state(&next, "send"), &StepState::Unknown {
+        since: UnixMillis(1)
+    });
+    let saved = serde_json::to_string(&next).unwrap();
+    assert_eq!(serde_json::from_str::<Run<Act>>(&saved).unwrap(), next);
+}
+
+#[test]
+fn an_unresolved_action_cannot_be_replaced_or_lost_by_an_edit() {
+    let other = agent("other", "x");
+    let mut run = Run::new(
+        workflow(&[notify("send", "x"), other.clone()], &[]),
+        Value::Null,
+    );
+    run.claim(UnixMillis(1));
+    run.recover();
+    for edited in [
+        vec![question("send", "input"), other.clone()],
+        vec![notify("send", "different"), other.clone()],
+        vec![other],
+    ] {
+        let flow = workflow(&edited, &[]);
+        assert_eq!(
+            run.again(flow, &id("other")),
+            Err(Error::Unresolved(id("send")))
+        );
+    }
+}
+
+#[test]
+fn failed_questions_keep_their_cause_and_old_messages_can_reopen() {
+    let mut q = question("q", "input");
+    q["if"]["is"] = json!({"above":1});
+    let mut run = Run::new(workflow(&[q], &[]), json!("text"));
+    let now = UnixMillis(1);
+    assert_eq!(run.claim(now), Claim::Settled(&id("q")));
+    let mut saved = serde_json::to_value(&run).unwrap();
+    let mut reopened: Run<Act> = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(state(&reopened, "q"), &StepState::QuestionFailed {
+        at: now,
+        why: ValueError::NotANumber("input".parse().unwrap())
+    });
+    assert_eq!(reopened.claim(now), Claim::Ended(Outcome::Failed(id("q"))));
+    saved["steps"]["q"] = json!({"state":"failed","since":1,"until":1,"why":"old message"});
+    let mut legacy: Run<Act> = serde_json::from_value(saved).unwrap();
+    assert_eq!(legacy.claim(now), Claim::Ended(Outcome::Failed(id("q"))));
 }

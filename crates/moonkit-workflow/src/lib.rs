@@ -95,7 +95,7 @@ mod workflow;
 
 pub use {
     condition::{Branch, Condition, Test},
-    error::{Error, Problem, Problems, Result},
+    error::{Error, Problem, Problems, Result, ValueError},
     id::StepId,
     moonkit_time::UnixMillis,
     run::{Claim, Finish, Outcome, Run, StepState},

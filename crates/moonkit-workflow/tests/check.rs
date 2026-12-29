@@ -200,3 +200,51 @@ fn the_steps_an_edit_changed_are_known() {
         (id("say"), Change::Removed),
     ]);
 }
+
+#[test]
+fn independent_roots_and_their_results_are_ready_at_a_join() {
+    let steps = [
+        agent("l", "x"),
+        agent("r", "x"),
+        agent("end", "{{l}} {{r}}"),
+    ];
+    workflow(&steps, &["l > end", "r > end"]);
+    let steps = [
+        agent("l", "x"),
+        question("q", "input"),
+        agent("r", "x"),
+        agent("end", "{{l}} {{r}}"),
+    ];
+    assert_eq!(unsure(&steps, &["l > end", "q yes> r", "r > end"]), ["end"]);
+    workflow(&steps, &["l > end", "q yes> r", "q no> r", "r > end"]);
+}
+
+#[test]
+fn a_dense_workflow_at_both_limits_can_be_checked_and_reloaded() {
+    use moonkit_workflow::MAX_LINKS;
+    let steps = (0..MAX_STEPS)
+        .map(|n| {
+            agent(
+                &format!("s{n}"),
+                &format!("{{{{s{}}}}}", n.saturating_sub(1)),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut draft = draft(&steps, &[]);
+    draft["steps"][0] = agent("s0", "x");
+    let links = (1..MAX_STEPS)
+        .flat_map(|gap| {
+            (gap..MAX_STEPS)
+                .map(move |to| json!({"from":format!("s{}",to-gap),"to":format!("s{to}")}))
+        })
+        .take(MAX_LINKS)
+        .collect::<Vec<_>>();
+    assert_eq!(links.len(), MAX_LINKS);
+    draft["links"] = json!(links);
+    let checked: Workflow<Act> = serde_json::from_value(draft).unwrap();
+    let saved = serde_json::to_string(&checked).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Workflow<Act>>(&saved).unwrap(),
+        checked
+    );
+}

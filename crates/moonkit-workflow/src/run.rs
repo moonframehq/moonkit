@@ -1,7 +1,7 @@
 use {
     crate::{
-        Action, Branch, Effect, Error, Link, Result, Results, StepId, UnixMillis, Work, Workflow,
-        saved::Saved,
+        Action, Branch, Effect, Error, Link, Result, Results, StepId, UnixMillis, ValueError, Work,
+        Workflow, saved::Saved,
     },
     serde::{Deserialize, Serialize},
     serde_json::Value,
@@ -28,6 +28,12 @@ pub enum StepState {
         at: UnixMillis,
         branch: Branch,
     },
+    /// A question failed while looking up or testing a value.
+    QuestionFailed {
+        at: UnixMillis,
+        why: ValueError,
+    },
+    /// An app's failure message, also used by older saved questions.
     Failed {
         since: UnixMillis,
         until: UnixMillis,
@@ -160,7 +166,12 @@ impl<A> Run<A> {
     /// Takes the next step, and changes that one at most. A failed step or
     /// [`Self::stop`] ends the run once what runs beside it is finished.
     pub fn claim(&mut self, now: UnixMillis) -> Claim<'_, A> {
-        let failed = self.find(|state| matches!(state, StepState::Failed { .. }));
+        let failed = self.find(|state| {
+            matches!(
+                state,
+                StepState::Failed { .. } | StepState::QuestionFailed { .. }
+            )
+        });
         let halted = match (self.stopped, failed) {
             (Some(_), _) => Some(Outcome::Stopped),
             (None, Some(step)) => Some(Outcome::Failed(step.clone())),
@@ -200,11 +211,7 @@ impl<A> Run<A> {
             (Next::Start, Work::Ask(condition)) => {
                 let state = match condition.ask(&self.results()) {
                     Ok(branch) => StepState::Answered { at: now, branch },
-                    Err(why) => StepState::Failed {
-                        since: now,
-                        until: now,
-                        why: why.to_string(),
-                    },
+                    Err(why) => StepState::QuestionFailed { at: now, why },
                 };
                 (state, Claim::Settled(&step.id))
             },
@@ -278,6 +285,7 @@ impl<A> Run<A> {
             StepState::Waiting
             | StepState::Running { .. }
             | StepState::Failed { .. }
+            | StepState::QuestionFailed { .. }
             | StepState::Unknown { .. } => None,
         }
     }
@@ -303,7 +311,10 @@ impl<A: Action> Run<A> {
                     state,
                     StepState::Running { .. } | StepState::Done { .. } | StepState::Unknown { .. }
                 ),
-                (Work::Act(_), Some(state)) => !matches!(state, StepState::Answered { .. }),
+                (Work::Act(_), Some(state)) => !matches!(
+                    state,
+                    StepState::Answered { .. } | StepState::QuestionFailed { .. }
+                ),
             };
             if !fits {
                 return Err(Error::Saved(step.id.clone()));
@@ -344,10 +355,23 @@ impl<A: PartialEq> Run<A> {
     /// A new run of `workflow`, which may be a later version, that does `from`
     /// and all after it again. It keeps the results before it, but for steps
     /// that changed, and those after them. A step whose end is unknown stays
-    /// so, unless it is `from`.
+    /// so, unless it is `from`. Finish or recover running actions first.
+    /// Resolve an unknown action before changing or removing it, unless
+    /// explicitly restarting from that action.
     pub fn again(&self, workflow: Workflow<A>, from: &StepId) -> Result<Self> {
         if workflow.step(from).is_none() {
             return Err(Error::NoStep(from.clone()));
+        }
+        if let Some(id) = self.find(|state| matches!(state, StepState::Running { .. })) {
+            return Err(Error::StillRunning(id.clone()));
+        }
+        for step in self.workflow.steps() {
+            if step.id != *from
+                && matches!(self.steps.get(&step.id), Some(StepState::Unknown { .. }))
+                && workflow.step(&step.id) != Some(step)
+            {
+                return Err(Error::Unresolved(step.id.clone()));
+            }
         }
         let mut run = Self::new(workflow, self.input.clone());
         let mut redone = BTreeSet::new();

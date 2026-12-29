@@ -1,5 +1,6 @@
 use {
     crate::{Reference, StepId},
+    serde::{Deserialize, Serialize},
     std::fmt,
 };
 
@@ -16,12 +17,12 @@ pub enum Error {
     Reference(String),
     #[error("a '{{{{' has no '}}}}' after it")]
     Unclosed,
-    #[error("the result has no '{0}'")]
-    Missing(Reference),
-    #[error("'{0}' is not a number, so it cannot be above or below one")]
-    NotANumber(Reference),
-    #[error("'{0}' is neither text nor a list, so it cannot contain anything")]
-    NotAContainer(Reference),
+    #[error("{0}")]
+    Value(#[from] ValueError),
+    #[error("step '{0}' is still running")]
+    StillRunning(StepId),
+    #[error("resolve step '{0}' before changing or removing it")]
+    Unresolved(StepId),
     #[error("the workflow has no step '{0}'")]
     NoStep(StepId),
     #[error("step '{0}' is not running")]
@@ -30,6 +31,19 @@ pub enum Error {
     NotUnknown(StepId),
     #[error("the saved run does not fit its workflow at step '{0}'")]
     Saved(StepId),
+}
+
+/// Why a reference or a question about its value failed.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum ValueError {
+    #[error("the result has no '{0}'")]
+    Missing(Reference),
+    #[error("'{0}' is not a number, so it cannot be above or below one")]
+    NotANumber(Reference),
+    #[error("'{0}' is neither text nor a list, so it cannot contain anything")]
+    NotAContainer(Reference),
 }
 
 /// One thing wrong with a workflow, in words the agent that wrote it can act

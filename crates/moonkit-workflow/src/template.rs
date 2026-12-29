@@ -2,7 +2,7 @@
 //! and no arithmetic. A step that needs more is a code step.
 
 use {
-    crate::{Error, StepId, id::INPUT},
+    crate::{Error, StepId, ValueError, id::INPUT},
     serde::{Deserialize, Serialize},
     serde_json::{Map, Value},
     std::{fmt, str::FromStr},
@@ -26,7 +26,7 @@ impl Reference {
     }
 
     /// The value it names.
-    pub fn read<'a>(&self, results: &'a Results) -> Result<&'a Value, Error> {
+    pub fn read<'a>(&self, results: &'a Results) -> Result<&'a Value, ValueError> {
         let source = self.step.as_ref().map_or(INPUT, StepId::as_str);
         let mut value = results.0.get(source);
         for key in &self.path {
@@ -36,7 +36,7 @@ impl Reference {
                 Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => None,
             });
         }
-        value.ok_or_else(|| Error::Missing(self.clone()))
+        value.ok_or_else(|| ValueError::Missing(self.clone()))
     }
 }
 

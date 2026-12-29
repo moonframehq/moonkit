@@ -1,7 +1,8 @@
 use {
-    crate::{Error, Reference, Results},
+    crate::{Reference, Results, ValueError},
     serde::{Deserialize, Serialize},
     serde_json::{Number, Value},
+    std::cmp::Ordering,
 };
 
 /// The way a question went, and the links that follow it.
@@ -49,7 +50,7 @@ pub enum Test {
 impl Condition {
     /// An error when the value is not there, or is not what the test is
     /// about: a wrong question is never a quiet no.
-    pub fn ask(&self, results: &Results) -> Result<Branch, Error> {
+    pub fn ask(&self, results: &Results) -> Result<Branch, ValueError> {
         let value = self.value.read(results)?;
         let yes = match &self.is {
             Test::Empty => is_empty(value),
@@ -60,19 +61,20 @@ impl Condition {
                 Value::String(text) => text.contains(part.as_str()),
                 Value::Array(items) => items.iter().any(|item| item.as_str() == Some(part)),
                 Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => {
-                    return Err(Error::NotAContainer(self.value.clone()));
+                    return Err(ValueError::NotAContainer(self.value.clone()));
                 },
             },
-            Test::Above(limit) => self.number(value)? > limit.as_f64().unwrap_or(f64::NAN),
-            Test::Below(limit) => self.number(value)? < limit.as_f64().unwrap_or(f64::NAN),
+            Test::Above(limit) => self.compare(value, limit)?.is_gt(),
+            Test::Below(limit) => self.compare(value, limit)?.is_lt(),
         };
         Ok(yes.into())
     }
 
-    fn number(&self, value: &Value) -> Result<f64, Error> {
+    fn compare(&self, value: &Value, limit: &Number) -> Result<Ordering, ValueError> {
         value
-            .as_f64()
-            .ok_or_else(|| Error::NotANumber(self.value.clone()))
+            .as_number()
+            .and_then(|number| compare(number, limit))
+            .ok_or_else(|| ValueError::NotANumber(self.value.clone()))
     }
 }
 
@@ -90,8 +92,31 @@ fn is_empty(value: &Value) -> bool {
 fn equal(one: &Value, other: &Value) -> bool {
     match (one, other) {
         (Value::Number(one), Value::Number(other)) => {
-            one == other || one.as_f64() == other.as_f64()
+            one == other || compare(one, other) == Some(Ordering::Equal)
         },
         _ => one == other,
+    }
+}
+
+/// All JSON i64 and u64 integers fit in i128. For mixed pairs truncate
+/// the float toward zero, then use its fraction to break ties. A float
+/// outside i128 saturates beyond either end of the JSON integer range.
+fn compare(one: &Number, other: &Number) -> Option<Ordering> {
+    fn mixed(integer: i128, float: f64) -> Ordering {
+        integer.cmp(&(float as i128)).then_with(|| {
+            if float.fract() > 0.0 {
+                Ordering::Less
+            } else if float.fract() < 0.0 {
+                Ordering::Greater
+            } else {
+                Ordering::Equal
+            }
+        })
+    }
+    match (one.as_i128(), other.as_i128()) {
+        (Some(a), Some(b)) => Some(a.cmp(&b)),
+        (Some(a), None) => Some(mixed(a, other.as_f64()?)),
+        (None, Some(b)) => Some(mixed(b, one.as_f64()?).reverse()),
+        (None, None) => one.as_f64()?.partial_cmp(&other.as_f64()?),
     }
 }

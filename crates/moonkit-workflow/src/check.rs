@@ -89,44 +89,70 @@ fn sorted<A>(draft: &Draft<A>, places: &BTreeMap<&StepId, usize>) -> Result<Vec<
     Err(Problems(vec![Problem::Cycle(draft.steps[at].id.clone())]))
 }
 
-/// What is sure to have happened when a step runs.
-#[derive(Clone, Default)]
-struct Facts {
-    ran: BTreeSet<usize>,
-    /// Places in `draft.links` of those followed.
-    followed: BTreeSet<usize>,
+/// For one result, whether following a link from this step guarantees
+/// the result somewhere in the run. An action follows both sets of links.
+#[derive(Clone, Copy, Default)]
+struct Reaches {
+    yes: bool,
+    no: bool,
 }
 
-impl Facts {
-    /// Adds what follows from them: a step a followed link leads to ran too,
-    /// and so were all links from it that ask nothing.
-    fn complete<A>(&mut self, draft: &Draft<A>, ends: &[(usize, usize)], order: &[usize]) {
-        for &step in order {
-            let answers = self.followed.iter().copied();
-            let answers = answers.filter(|link| ends[*link].0 == step);
-            let answer = answers.filter_map(|link| draft.links[link].when).next();
-            let reached = self.followed.iter().any(|link| ends[*link].1 == step);
-            if reached {
-                self.ran.insert(step);
-            }
-            if !self.ran.contains(&step) {
-                continue;
-            }
-            for (link, _) in ends.iter().enumerate().filter(|(_, end)| end.0 == step) {
-                let when: Option<Branch> = draft.links[link].when;
-                if when.is_none() || when == answer {
-                    self.followed.insert(link);
-                }
+impl Reaches {
+    fn on(self, when: Option<Branch>) -> bool {
+        match when {
+            Some(Branch::Yes) => self.yes,
+            Some(Branch::No) => self.no,
+            None => self.yes && self.no,
+        }
+    }
+}
+
+type Neighbors = Vec<(usize, Option<Branch>)>;
+
+/// Two passes per result, each visiting each link once. A guarantee alone
+/// is not enough: the consumer must also wait for the result's step.
+fn available(
+    result: usize,
+    order: &[usize],
+    incoming: &[Neighbors],
+    outgoing: &[Neighbors],
+) -> Vec<bool> {
+    let mut reaches = vec![Reaches::default(); order.len()];
+    let mut always = false;
+    for &at in order.iter().rev() {
+        let mut here = Reaches {
+            yes: at == result,
+            no: at == result,
+        };
+        for &(to, when) in &outgoing[at] {
+            if reaches[to].on(None) {
+                here.yes |= when != Some(Branch::No);
+                here.no |= when != Some(Branch::Yes);
             }
         }
+        // Every root runs, including those on independent paths.
+        always |= incoming[at].is_empty() && here.on(None);
+        reaches[at] = here;
     }
 
-    fn both(&self, other: &Self) -> Self {
-        Self {
-            ran: &self.ran & &other.ran,
-            followed: &self.followed & &other.followed,
-        }
+    let mut guaranteed = vec![always; order.len()];
+    let mut before = vec![false; order.len()];
+    for &at in order {
+        let links = &incoming[at];
+        // Any one link can start the step. All such ways in must imply
+        // the result, including through siblings following the same answer.
+        guaranteed[at] |= !links.is_empty()
+            && links
+                .iter()
+                .all(|&(from, when)| guaranteed[from] || reaches[from].on(when));
+        before[at] = links
+            .iter()
+            .any(|&(from, _)| from == result || before[from]);
     }
+    for &at in order {
+        before[at] &= guaranteed[at];
+    }
+    before
 }
 
 /// Every reference to a step that is not sure to have run before.
@@ -137,29 +163,16 @@ pub fn references<A: Action>(draft: &Draft<A>, order: &[usize]) -> Vec<Problem> 
         .enumerate()
         .map(|(index, step)| (&step.id, index))
         .collect::<BTreeMap<_, _>>();
-    let ends = draft
-        .links
-        .iter()
-        .map(|link| (places[&link.from], places[&link.to]))
-        .collect::<Vec<_>>();
-    let mut facts = vec![Facts::default(); draft.steps.len()];
-    let mut before = vec![BTreeSet::new(); draft.steps.len()];
+    let mut incoming = vec![Neighbors::new(); order.len()];
+    let mut outgoing = vec![Neighbors::new(); order.len()];
+    for link in &draft.links {
+        let (from, to) = (places[&link.from], places[&link.to]);
+        incoming[to].push((from, link.when));
+        outgoing[from].push((to, link.when));
+    }
+    let mut results = vec![None; order.len()];
     let mut problems = Vec::new();
     for &at in order {
-        // It runs if any link to it was followed: only what each of them
-        // makes sure of is sure.
-        let mut sure: Option<Facts> = None;
-        for (link, &(from, _)) in ends.iter().enumerate().filter(|(_, end)| end.1 == at) {
-            let mut one = facts[from].clone();
-            one.ran.insert(from);
-            one.followed.insert(link);
-            one.complete(draft, &ends, order);
-            sure = Some(sure.map_or_else(|| one.clone(), |sure| sure.both(&one)));
-            let further = before[from].clone();
-            before[at].extend(further);
-            before[at].insert(from);
-        }
-        facts[at] = sure.unwrap_or_default();
         let step = &draft.steps[at];
         for reference in step.references() {
             let Some(id) = reference.step() else {
@@ -175,7 +188,9 @@ pub fn references<A: Action>(draft: &Draft<A>, order: &[usize]) -> Vec<Problem> 
                 problems.push(Problem::ReferenceToQuestion { step, reference });
                 continue;
             }
-            if !before[at].contains(place) || !facts[at].ran.contains(place) {
+            let ready = results[*place]
+                .get_or_insert_with(|| available(*place, order, &incoming, &outgoing));
+            if !ready[at] {
                 problems.push(Problem::ReferenceToMaybe { step, reference });
             }
         }
