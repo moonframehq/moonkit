@@ -137,6 +137,9 @@ fn secrets_are_refused() {
         ("pass", "word=!@#$%^"),
         ("pass", r#"word="a\"bcdefgh""#),
         (r#"{"pass"#, r#"word":"a\"bcdefgh"}"#),
+        ("pass", r#"word="""hunter22""""#),
+        ("PASS", "WORD = '''hunter22'''"),
+        ("pass", r#"word=""hunter22"""#),
         ("-----BEGIN OPENSSH ", "PRIVATE KEY----- b3BlbnNz"),
     ] {
         let text = format!("{start}{rest}");
@@ -159,6 +162,8 @@ fn words_that_only_start_as_a_secret_are_not_one() {
         r#"{"password":"","user":"bob"}"#,
         r#"{"user":"bob","password":""}"#,
         r#"{"has_password":false,"name":"bob"}"#,
+        r#"password="""#,
+        r#"password=""&user=bob"#,
         "ghp_short",
         "akimbo",
     ] {
