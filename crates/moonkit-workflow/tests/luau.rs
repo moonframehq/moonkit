@@ -193,12 +193,18 @@ fn native_search_work_is_bounded_for_both_call_styles() {
     for body in [
         "return string.find(string.rep('a', 20000),string.rep('a', 5000),1,true)",
         "return string.rep('a', 20000):find(string.rep('a', 5000))",
+        "return string.split(string.rep('a', 20000), string.rep('a', 5000))",
+        "return string.rep('a', 20000):split(string.rep('a', 5000))",
     ] {
         assert!(matches!(run(body), Err(Error::Luau(_))));
     }
     assert_eq!(
         run("return {string.find('abcd','bc')}").unwrap(),
         json!([2, 3])
+    );
+    assert_eq!(
+        run("return {('a,b'):split(), ('a--b'):split('--')}").unwrap(),
+        json!([["a", "b"], ["a", "b"]])
     );
 }
 

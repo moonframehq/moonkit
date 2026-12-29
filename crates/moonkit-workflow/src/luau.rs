@@ -6,8 +6,8 @@
 //! process it can terminate.
 //!
 //! Results must be trees (no shared tables). Use strings for IDs that cannot
-//! be represented exactly as doubles. For string searches the product of the
-//! text and pattern lengths in bytes must not exceed 2^26.
+//! be represented exactly as doubles. For string searches and splits the product
+//! of the text and pattern or separator lengths in bytes must not exceed 2^26.
 
 use {
     crate::{Results, actions::Code},
@@ -169,17 +169,25 @@ fn open(memory: usize) -> Result<Lua, Error> {
         globals.raw_set(name, mlua::Value::Nil)?;
     }
     lua.set_memory_limit(memory)?;
-    // Luau's plain find can compare the entire needle at each byte without
-    // an interrupt. Bound that work before freezing the shared string library.
+    // Luau's plain find and split can compare the entire needle at each byte
+    // without an interrupt. Bound that work before freezing the shared string
+    // library.
     lua.load(
         r#"
-        local find, kind, fail = string.find, type, error
-        string.find = function(text, pattern, ...)
-            if kind(text) == "string" and kind(pattern) == "string"
-                and #text * #pattern > 2^26 then
-                fail("string search too large", 2)
+        local find, split, kind, fail = string.find, string.split, type, error
+        local function bound(text, needle)
+            if kind(text) == "string" and kind(needle) == "string"
+                and #text * #needle > 2^26 then
+                fail("string search too large", 3)
             end
+        end
+        string.find = function(text, pattern, ...)
+            bound(text, pattern)
             return find(text, pattern, ...)
+        end
+        string.split = function(text, separator, ...)
+            bound(text, separator)
+            return split(text, separator, ...)
         end
     "#,
     )
