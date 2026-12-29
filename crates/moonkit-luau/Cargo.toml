@@ -1,0 +1,16 @@
+[package]
+description            = "The sandboxed Luau state apps run scripts in: safe libraries, limits, and frozen globals"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonkit-luau"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mlua.workspace      = true
+thiserror.workspace = true

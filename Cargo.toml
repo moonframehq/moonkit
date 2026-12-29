@@ -31,6 +31,8 @@ chrono      = { default-features = false, features = ["std"], version = "0.4" }
 chrono-tz   = "0.10"
 # Same minor version as Moltis: it decides which day a saved job runs.
 cron       = "0.13"
+# Same version as the apps: a program links one Luau.
+mlua       = { features = ["luau"], version = "0.12.2" }
 moonkit-time = { path = "crates/moonkit-time" }
 rusqlite   = { features = ["bundled"], version = "0.41" }
 serde      = { features = ["derive"], version = "1" }
