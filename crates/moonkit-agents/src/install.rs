@@ -9,18 +9,28 @@ pub struct Package {
     pub version: &'static str,
 }
 
-pub(crate) const CLAUDE_ADAPTER: Package = Package {
-    name: "@agentclientprotocol/claude-agent-acp",
-    version: "0.115.0",
-};
-pub(crate) const CODEX_ADAPTER: Package = Package {
-    name: "@agentclientprotocol/codex-acp",
-    version: "2.13.0",
-};
-pub(crate) const PI_ADAPTER: Package = Package {
-    name: "pi-acp",
-    version: "0.0.35",
-};
+// Keep the install recipe and the static npx argument on the same release.
+macro_rules! adapter {
+    ($package:ident, $spec:ident, $name:literal, $version:literal) => {
+        const $package: Package = Package { name: $name, version: $version };
+        pub(crate) const $spec: &str = concat!($name, "@", $version);
+    };
+}
+
+adapter!(
+    CLAUDE_ADAPTER,
+    CLAUDE_SPEC,
+    "@agentclientprotocol/claude-agent-acp",
+    "0.115.0"
+);
+adapter!(
+    CODEX_ADAPTER,
+    CODEX_SPEC,
+    "@agentclientprotocol/codex-acp",
+    "2.13.0"
+);
+adapter!(PI_ADAPTER, PI_SPEC, "pi-acp", "0.0.35");
+
 pub(crate) const CODEX_VERSION: &str = "0.174.0";
 
 const CODEX: &[Package] = &[

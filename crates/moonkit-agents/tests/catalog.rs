@@ -24,11 +24,14 @@ fn sheprd_picker_matches_protocol_order_labels_and_candidates() {
         ("antigravity", "Antigravity", vec![command("agy", &["acp"])]),
         ("claude", "Claude", vec![
             command("claude-agent-acp", &[]),
-            command("npx", &["-y", "@agentclientprotocol/claude-agent-acp"])
+            command("npx", &[
+                "-y",
+                "@agentclientprotocol/claude-agent-acp@0.115.0"
+            ])
         ]),
         ("codex", "Codex", vec![
             command("codex-acp", &[]),
-            command("npx", &["-y", "@agentclientprotocol/codex-acp"])
+            command("npx", &["-y", "@agentclientprotocol/codex-acp@2.13.0"])
         ]),
         ("copilot", "Copilot", vec![command("copilot", &["--acp"])]),
         ("gemini", "Gemini", vec![command("gemini", &["--acp"])]),
@@ -37,7 +40,7 @@ fn sheprd_picker_matches_protocol_order_labels_and_candidates() {
         ("opencode", "OpenCode", vec![command("opencode", &["acp"])]),
         ("pi", "Pi", vec![
             command("pi-acp", &[]),
-            command("npx", &["-y", "pi-acp"])
+            command("npx", &["-y", "pi-acp@0.0.35"])
         ]),
     ]);
     for entry in Catalog::Sheprd.entries() {

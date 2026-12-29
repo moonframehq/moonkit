@@ -1,6 +1,6 @@
 use crate::{
     Agent, Catalog, Entry,
-    install::{CLAUDE_ADAPTER, CODEX_ADAPTER, PI_ADAPTER},
+    install::{CLAUDE_SPEC, CODEX_SPEC, PI_SPEC},
 };
 
 /// A fixed command split into an executable and literal arguments.
@@ -27,14 +27,14 @@ const CODEX_ACP: &str = "codex-acp";
 const PI_ACP: &str = "pi-acp";
 
 impl Entry {
-    /// Direct ACP command, followed by any on-demand fetch fallback.
+    /// Direct ACP command, followed by any version-pinned fetch fallback.
     /// The caller owns consent for fetching and running packages.
     pub fn candidates(self) -> impl Iterator<Item = Command> {
         let agent = self.agent();
         let (program, fallback): (&str, Option<&'static [&'static str]>) = match agent {
-            Agent::Claude => (CLAUDE_ACP, Some(&["-y", CLAUDE_ADAPTER.name])),
-            Agent::Codex => (CODEX_ACP, Some(&["-y", CODEX_ADAPTER.name])),
-            Agent::Pi => (PI_ACP, Some(&["-y", PI_ADAPTER.name])),
+            Agent::Claude => (CLAUDE_ACP, Some(&["-y", CLAUDE_SPEC])),
+            Agent::Codex => (CODEX_ACP, Some(&["-y", CODEX_SPEC])),
+            Agent::Pi => (PI_ACP, Some(&["-y", PI_SPEC])),
             Agent::Antigravity
             | Agent::Augment
             | Agent::Copilot
