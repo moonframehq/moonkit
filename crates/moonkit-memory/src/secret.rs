@@ -407,21 +407,27 @@ fn literal(value: &str) -> bool {
     !(variable || word.ends_with("string"))
 }
 
-/// Whether what follows a `$` names a variable: a whole name, or one in a
-/// single case before a path or a suffix, as in `$DB_PASSWORD-suffix` and
-/// `$env:DB_PASSWORD`. A password such as `$Tr0ub4dor&3` is neither.
+/// Whether what follows a `$` names a variable: a whole name, PowerShell's
+/// `env:NAME`, or a name in one case before a suffix or a path of lowercase
+/// words, as in `$DB_PASSWORD-suffix`. A password such as `$Tr0ub4dor&3` or
+/// `$winter-Xk9!` is none of these.
 fn variable(after: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
     if !after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
         return false;
     }
-    let rest = after.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    let rest = after.trim_start_matches(part);
     if rest.is_empty() {
         return true;
     }
     let name = after.strip_suffix(rest).unwrap_or_default();
+    if let Some(scoped) = rest.strip_prefix(':') {
+        return name.eq_ignore_ascii_case("env") && scoped.chars().all(part);
+    }
     let one_case = !name.contains(|c: char| c.is_ascii_lowercase())
         || name.chars().all(|c| c.is_ascii_lowercase() || c == '_');
-    name.len() > 1 && one_case && rest.starts_with(['-', '/', '.', ':'])
+    let words = |c: char| c.is_ascii_lowercase() || matches!(c, '-' | '/' | '.' | '_');
+    name.len() > 1 && one_case && rest.starts_with(['-', '/', '.']) && rest.chars().all(words)
 }
 
 /// Whether `value` stands for one that is filled in elsewhere, or hides it.
