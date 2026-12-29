@@ -263,6 +263,10 @@ impl<A> Run<A> {
         if !matches!(self.steps.get(id)?, StepState::Waiting) {
             return None;
         }
+        self.incoming(id)
+    }
+
+    fn incoming(&self, id: &StepId) -> Option<Next> {
         let mut links = self.workflow.links_to(id).peekable();
         if links.peek().is_none() {
             return Some(Next::Start);
@@ -292,40 +296,54 @@ impl<A> Run<A> {
 }
 
 impl<A: Action> Run<A> {
-    /// Puts a run together from its saved steps. An error if they are not the
-    /// steps of `workflow`.
+    /// Restores a trusted snapshot. Checks prerequisites and recomputes
+    /// answers, including when deserializing a whole run. The app must protect
+    /// the workflow, inputs and action results against tampering.
     pub fn restore(
         workflow: Workflow<A>,
         input: Value,
         steps: BTreeMap<StepId, StepState>,
         stopped: Option<UnixMillis>,
     ) -> Result<Self> {
-        if let Some(extra) = steps.keys().find(|id| workflow.step(id).is_none()) {
-            return Err(Error::Saved(extra.clone()));
-        }
-        for step in workflow.steps() {
-            let state = steps.get(&step.id);
-            let fits = match (&step.work, state) {
-                (_, None) => false,
-                (Work::Ask(_), Some(state)) => !matches!(
-                    state,
-                    StepState::Running { .. } | StepState::Done { .. } | StepState::Unknown { .. }
-                ),
-                (Work::Act(_), Some(state)) => !matches!(
-                    state,
-                    StepState::Answered { .. } | StepState::QuestionFailed { .. }
-                ),
-            };
-            if !fits {
-                return Err(Error::Saved(step.id.clone()));
-            }
-        }
-        Ok(Self {
+        let run = Self {
             workflow,
             input,
             steps,
             stopped,
-        })
+        };
+        if let Some(extra) = run.steps.keys().find(|id| run.workflow.step(id).is_none()) {
+            return Err(Error::Saved(extra.clone()));
+        }
+        let mut results = None;
+        for step in run.workflow.ordered() {
+            let id = &step.id;
+            let state = run.steps.get(id).ok_or_else(|| Error::Saved(id.clone()))?;
+            let incoming = run.incoming(id);
+            let started = matches!(incoming, Some(Next::Start));
+            let mut answer = || match &step.work {
+                Work::Act(_) => None,
+                Work::Ask(question) => {
+                    Some(question.ask(results.get_or_insert_with(|| run.results())))
+                },
+            };
+            let fits = match state {
+                StepState::Waiting => true,
+                StepState::Skipped => matches!(incoming, Some(Next::Skip)),
+                // Older runs stored question failures as ordinary failures.
+                StepState::Failed { .. } => started,
+                StepState::Running { .. } | StepState::Done { .. } | StepState::Unknown { .. } => {
+                    started && matches!(step.work, Work::Act(_))
+                },
+                StepState::Answered { branch, .. } => started && answer() == Some(Ok(*branch)),
+                StepState::QuestionFailed { why, .. } => {
+                    started && matches!(answer(), Some(Err(ref cause)) if cause == why)
+                },
+            };
+            if !fits {
+                return Err(Error::Saved(id.clone()));
+            }
+        }
+        Ok(run)
     }
 
     /// After the app stopped in the middle of a run, before claiming again:
@@ -356,8 +374,8 @@ impl<A: PartialEq> Run<A> {
     /// and all after it again. It keeps the results before it, but for steps
     /// that changed, and those after them. A step whose end is unknown stays
     /// so, unless it is `from`. Finish or recover running actions first.
-    /// Resolve an unknown action before changing or removing it, unless
-    /// explicitly restarting from that action.
+    /// Unless explicitly restarting from an unknown action, resolve it before
+    /// changing or removing it, or rerunning any of its prerequisites.
     pub fn again(&self, workflow: Workflow<A>, from: &StepId) -> Result<Self> {
         if workflow.step(from).is_none() {
             return Err(Error::NoStep(from.clone()));
@@ -368,7 +386,7 @@ impl<A: PartialEq> Run<A> {
         for step in self.workflow.steps() {
             if step.id != *from
                 && matches!(self.steps.get(&step.id), Some(StepState::Unknown { .. }))
-                && workflow.step(&step.id) != Some(step)
+                && workflow.step(&step.id).is_none()
             {
                 return Err(Error::Unresolved(step.id.clone()));
             }
@@ -377,12 +395,6 @@ impl<A: PartialEq> Run<A> {
         let mut redone = BTreeSet::new();
         for step in run.workflow.ordered() {
             let state = self.steps.get(&step.id);
-            if let Some(unknown @ StepState::Unknown { .. }) = state
-                && step.id != *from
-            {
-                run.steps.insert(step.id.clone(), unknown.clone());
-                continue;
-            }
             let links = |workflow: &Workflow<A>| {
                 let links = workflow.links_to(&step.id);
                 links
@@ -395,15 +407,19 @@ impl<A: PartialEq> Run<A> {
                 .workflow
                 .links_to(&step.id)
                 .any(|link| redone.contains(&link.from));
-            let kept = state.filter(|state| {
-                matches!(
-                    state,
-                    StepState::Done { .. } | StepState::Answered { .. } | StepState::Skipped
-                )
-            });
-            match kept {
-                Some(state) if same && !after && step.id != *from => {
-                    run.steps.insert(step.id.clone(), state.clone());
+            let reusable = same && !after && step.id != *from;
+            match state {
+                // Resolving an old action must never open a newly denied branch.
+                Some(StepState::Unknown { .. }) if !reusable && step.id != *from => {
+                    return Err(Error::Unresolved(step.id.clone()));
+                },
+                Some(
+                    kept @ (StepState::Unknown { .. }
+                    | StepState::Done { .. }
+                    | StepState::Answered { .. }
+                    | StepState::Skipped),
+                ) if reusable => {
+                    run.steps.insert(step.id.clone(), kept.clone());
                 },
                 _ => {
                     redone.insert(step.id.clone());

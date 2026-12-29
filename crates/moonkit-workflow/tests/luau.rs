@@ -130,3 +130,135 @@ fn a_mistake_says_its_line() {
         Err(Error::NoFunction)
     ));
 }
+
+#[test]
+fn each_result_table_is_scanned_at_most_once() {
+    for body in [
+        "local t = table.create(50000) return {t, t}",
+        "local t = {v=1} return {a=t,b=t}",
+    ] {
+        assert!(matches!(run(body), Err(Error::TooDeep)));
+    }
+    assert_eq!(run("return {{}, {}}").unwrap(), json!([[], []]));
+    assert!(matches!(
+        run("local t = {1,2,3} t[2]=nil t.x=1 return t"),
+        Err(Error::MixedTable)
+    ));
+}
+
+#[test]
+fn cancellation_covers_short_steps_and_result_conversion() {
+    let source = "return function() return table.create(3000, 1) end";
+    assert!(matches!(
+        run_as(source.to_owned(), LIMITS, || false),
+        Err(Error::Stopped)
+    ));
+    let polls = Cell::new(0);
+    let result = run_as(source.to_owned(), LIMITS, move || {
+        polls.set(polls.get() + 1);
+        polls.get() < 4
+    });
+    assert!(matches!(result, Err(Error::Stopped)));
+}
+
+#[test]
+fn checking_and_running_apply_the_same_source_limit() {
+    let mut code = Code {
+        source: " ".repeat(64 << 10),
+    };
+    assert!(luau::check(&code).is_ok());
+    code.source.push(' ');
+    assert!(matches!(luau::check(&code), Err(Error::SourceTooLarge)));
+    assert!(matches!(
+        run_as(code.source, LIMITS, || true),
+        Err(Error::SourceTooLarge)
+    ));
+}
+
+#[test]
+fn native_search_work_is_bounded_for_both_call_styles() {
+    for body in [
+        "return string.find(string.rep('a', 20000),string.rep('a', 5000),1,true)",
+        "return string.rep('a', 20000):find(string.rep('a', 5000))",
+    ] {
+        assert!(matches!(run(body), Err(Error::Luau(_))));
+    }
+    assert_eq!(
+        run("return {string.find('abcd','bc')}").unwrap(),
+        json!([2, 3])
+    );
+}
+
+#[test]
+fn integer_input_cannot_silently_round() {
+    let code = Code {
+        source: "return function(r) return r.input.id end".to_owned(),
+    };
+    let convert = |id: Value| luau::run(&code, Results::new(json!({"id": id})), LIMITS, || true);
+    for value in [
+        json!(9007199254740993_u64),
+        json!(-9007199254740993_i64),
+        json!(i64::MAX),
+        json!(u64::MAX),
+    ] {
+        assert!(matches!(convert(value), Err(Error::InexactInteger)));
+    }
+    for value in [
+        json!(-9007199254740992_i64),
+        json!(9007199254740992_u64),
+        json!(9_007_199_254_740_994_u64),
+        json!(i64::MIN),
+        json!(1_u64 << 63),
+        json!(u64::MAX - 2047),
+        json!(18_446_744_073_709_551_616.0),
+        json!(1e80),
+        json!("9007199254740993"),
+        json!(0.5),
+    ] {
+        assert_eq!(convert(value.clone()).unwrap(), value);
+    }
+}
+
+#[test]
+fn zero_bytes_never_means_unlimited_memory() {
+    let limits = Limits {
+        memory: 0,
+        ..LIMITS
+    };
+    assert!(matches!(
+        run_as("return function() return 1 end".to_owned(), limits, || true),
+        Err(Error::ZeroMemory)
+    ));
+}
+
+#[test]
+fn execution_requires_the_same_chunk_syntax_as_validation() {
+    let code = Code {
+        source: "function(r) return 1 end".to_owned(),
+    };
+    assert!(luau::check(&code).is_err());
+    assert!(matches!(
+        run_as(code.source, LIMITS, || true),
+        Err(Error::Luau(_))
+    ));
+}
+
+#[test]
+fn even_a_short_step_checks_for_cancellation_before_returning() {
+    let first = Cell::new(true);
+    let source = "return function() return 1 end".to_owned();
+    assert!(matches!(
+        run_as(source, LIMITS, move || first.replace(false)),
+        Err(Error::Stopped)
+    ));
+}
+
+#[test]
+fn a_hole_in_a_list_cannot_hide_an_extra_key() {
+    for key in ["true", "0", "-1", "1.5", "1000"] {
+        let body = format!("local t = {{1,2,3}} t[2] = nil t[{key}] = 4 return t");
+        assert!(matches!(run(&body), Err(Error::MixedTable)), "{key}");
+    }
+    let sparse = "local t = {1,2,3} t[2] = nil return t";
+    assert_eq!(run(sparse).unwrap(), json!([1, null, 3]));
+}

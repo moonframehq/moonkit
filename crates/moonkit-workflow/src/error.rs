@@ -17,11 +17,15 @@ pub enum Error {
     Reference(String),
     #[error("a '{{{{' has no '}}}}' after it")]
     Unclosed,
+    #[error("a template exceeds 64 KiB or 1024 references")]
+    TemplateTooLarge,
+    #[error("rendered text exceeds 1 MiB")]
+    RenderTooLarge,
     #[error("{0}")]
     Value(#[from] ValueError),
     #[error("step '{0}' is still running")]
     StillRunning(StepId),
-    #[error("resolve step '{0}' before changing or removing it")]
+    #[error("resolve step '{0}' before changing it or its dependencies")]
     Unresolved(StepId),
     #[error("the workflow has no step '{0}'")]
     NoStep(StepId),

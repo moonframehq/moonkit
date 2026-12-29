@@ -248,3 +248,24 @@ fn a_dense_workflow_at_both_limits_can_be_checked_and_reloaded() {
         checked
     );
 }
+
+#[test]
+fn a_step_must_supply_exactly_one_kind_of_work() {
+    let ask = r#""if":{"value":"input","is":"empty"}"#;
+    let act = r#""do":{"kind":"notify","text":"hello"}"#;
+    for fields in [
+        format!("{ask},{act}"),
+        format!("{act},{ask}"),
+        format!("{act},{act}"),
+        format!("{ask},{ask}"),
+        format!(r#""if":null,{act}"#),
+        format!(r#""do":null,{ask}"#),
+        r#""unexpected":true"#.to_owned(),
+    ] {
+        let step = format!(r#"{{"id":"a","title":"A",{fields}}}"#);
+        assert!(
+            serde_json::from_str::<moonkit_workflow::Step<Act>>(&step).is_err(),
+            "{step}"
+        );
+    }
+}

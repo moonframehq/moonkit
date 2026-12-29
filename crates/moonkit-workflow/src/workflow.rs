@@ -29,12 +29,53 @@ pub enum Effect {
     Acts,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Step<A> {
     pub id: StepId,
     pub title: String,
     #[serde(flatten)]
     pub work: Work<A>,
+}
+
+// A flattened enum consumes only the first matching key. Read both fields
+// explicitly so order cannot decide whether the step asks or acts.
+impl<'de, A: Deserialize<'de>> Deserialize<'de> for Step<A> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields, bound(deserialize = "A: Deserialize<'de>"))]
+        struct Fields<A> {
+            id: StepId,
+            title: String,
+            #[serde(rename = "if", default, deserialize_with = "present")]
+            question: Option<Condition>,
+            #[serde(rename = "do", default, deserialize_with = "present")]
+            action: Option<A>,
+        }
+
+        // An explicit null is a supplied field, even for nullable app actions.
+        fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+            d: D,
+        ) -> Result<Option<T>, D::Error> {
+            T::deserialize(d).map(Some)
+        }
+
+        let Fields {
+            id,
+            title,
+            question,
+            action,
+        } = Fields::deserialize(deserializer)?;
+        let work = match (question, action) {
+            (Some(question), None) => Work::Ask(question),
+            (None, Some(action)) => Work::Act(action),
+            _ => {
+                return Err(serde::de::Error::custom(
+                    "a step needs exactly one of 'if' and 'do'",
+                ));
+            },
+        };
+        Ok(Self { id, title, work })
+    }
 }
 
 /// In JSON, `"if": { ... }` or `"do": { ... }`.

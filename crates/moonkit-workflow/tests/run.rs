@@ -318,3 +318,86 @@ fn failed_questions_keep_their_cause_and_old_messages_can_reopen() {
     let mut legacy: Run<Act> = serde_json::from_value(saved).unwrap();
     assert_eq!(legacy.claim(now), Claim::Ended(Outcome::Failed(id("q"))));
 }
+
+#[test]
+fn an_uncertain_send_cannot_outlive_its_approval() {
+    let steps = [
+        agent("check", "x"),
+        question("allow", "check"),
+        notify("send", "x"),
+        notify("publish", "x"),
+    ];
+    let flow = workflow(&steps, &[
+        "check > allow",
+        "allow yes> send",
+        "send > publish",
+    ]);
+    let mut run = Run::new(flow.clone(), Value::Null);
+    let (did, _) = drive(&mut run, |step| {
+        if step == "send" {
+            Finish::Unknown
+        } else {
+            answers(step)
+        }
+    });
+    assert_eq!(did, ["check", "send"]);
+    for from in ["check", "allow"] {
+        assert_eq!(
+            run.again(flow.clone(), &id(from)),
+            Err(Error::Unresolved(id("send")))
+        );
+    }
+    let changed = workflow(&steps, &[
+        "check > allow",
+        "allow no> send",
+        "send > publish",
+    ]);
+    assert_eq!(
+        run.again(changed.clone(), &id("publish")),
+        Err(Error::Unresolved(id("send")))
+    );
+    // Asking to retry the send still respects its edited incoming link.
+    assert!(again(&run, changed, "send").is_empty());
+    run.resolve(&id("send"), Finish::Done(Value::Null), UnixMillis(9))
+        .unwrap();
+    let mut retry = run.again(flow, &id("check")).unwrap();
+    let (did, outcome) = drive(&mut retry, |_| Finish::Done(Value::Null));
+    assert_eq!(did, ["check"]);
+    assert_eq!(outcome, Some(Outcome::Done));
+    assert_eq!(state(&retry, "publish"), &StepState::Skipped);
+}
+
+#[test]
+fn saved_steps_must_have_been_reachable_and_questions_must_match() {
+    let mut saved = serde_json::to_value(started()).unwrap();
+    let mut skipped = saved.clone();
+    skipped["steps"]["find"] = json!({"state":"skipped"});
+    assert!(serde_json::from_value::<Run<Act>>(skipped).is_err());
+    saved["steps"]["new"] = json!({"state":"answered","at":1,"branch":"yes"});
+    let restore = |value: &Value| serde_json::from_value::<Run<Act>>(value.clone());
+    assert!(restore(&saved).is_err());
+    saved["steps"]["find"] = json!({"state":"done","since":0,"until":1,"result":{"issues":[]}});
+    assert!(restore(&saved).is_err());
+    saved["steps"]["new"]["branch"] = json!("no");
+    assert!(restore(&saved).is_ok());
+    saved["steps"]["sum"] = json!({"state":"running","since":2});
+    assert!(restore(&saved).is_err());
+    saved["steps"]["sum"] = json!({"state":"skipped"});
+    assert!(restore(&saved).is_ok());
+    saved["steps"]["say"] = json!({"state":"skipped"});
+    assert!(restore(&saved).is_err());
+}
+
+#[test]
+fn a_saved_join_requires_every_predecessor_even_if_one_link_was_followed() {
+    let steps = [notify("join", "x"), agent("left", "x"), agent("right", "x")];
+    let flow = workflow(&steps, &["left > join", "right > join"]);
+    let mut run = Run::new(flow.clone(), Value::Null);
+    drive(&mut run, answers);
+    let mut saved = run.steps().clone();
+    saved.insert(id("right"), StepState::Waiting);
+    assert_eq!(
+        Run::restore(flow, Value::Null, saved, None),
+        Err(Error::Saved(id("join")))
+    );
+}

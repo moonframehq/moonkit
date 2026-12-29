@@ -5,7 +5,10 @@ use {
     crate::{Error, StepId, ValueError, id::INPUT},
     serde::{Deserialize, Serialize},
     serde_json::{Map, Value},
-    std::{fmt, str::FromStr},
+    std::{
+        fmt::{self, Write},
+        str::FromStr,
+    },
 };
 
 /// A place in an earlier step's result, or in what started the run:
@@ -110,8 +113,33 @@ enum Part {
     Reference(Reference),
 }
 
+const MAX_SOURCE: usize = 64 << 10;
+const MAX_REFERENCES: usize = 1024;
+const MAX_RENDERED: usize = 1 << 20;
+
+/// A bounded sink for text, including JSON written by its Display implementation.
+#[derive(Default)]
+pub(crate) struct Output(String);
+
+impl Output {
+    pub(crate) fn push(&mut self, text: &str) -> Result<(), Error> {
+        if text.len() > MAX_RENDERED - self.0.len() {
+            return Err(Error::RenderTooLarge);
+        }
+        self.0.push_str(text);
+        Ok(())
+    }
+}
+
+impl Write for Output {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.push(text).map_err(|_| fmt::Error)
+    }
+}
+
 /// Text with `{{references}}`: `Summarize: {{find.issues}}`. Two braces
-/// always open a reference.
+/// always open a reference. At most 64 KiB and 1024 references. Rendering
+/// accepts up to 1 MiB of substitutions and produces at most 1 MiB of text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub struct Template(Vec<Part>);
@@ -137,20 +165,40 @@ impl Template {
         results: &Results,
         mark: impl Fn(&Reference, String) -> String,
     ) -> Result<String, Error> {
-        let mut text = String::new();
+        self.render_into(results, "", |out, reference, value| {
+            out.push(&mark(reference, value))
+        })
+    }
+
+    pub(crate) fn render_into(
+        &self,
+        results: &Results,
+        prefix: &str,
+        mark: impl Fn(&mut Output, &Reference, String) -> Result<(), Error>,
+    ) -> Result<String, Error> {
+        let mut text = Output::default();
+        text.push(prefix)?;
+        // A custom mark can shrink or discard a value. Bound its input too.
+        let mut remaining = MAX_RENDERED;
         for part in &self.0 {
             match part {
-                Part::Text(words) => text.push_str(words),
+                Part::Text(words) => text.push(words)?,
                 Part::Reference(reference) => {
                     let value = reference.read(results)?;
-                    let value = value
-                        .as_str()
-                        .map_or_else(|| value.to_string(), str::to_owned);
-                    text.push_str(&mark(reference, value));
+                    let mut raw = Output::default();
+                    if let Value::String(string) = value {
+                        raw.push(string)?;
+                    } else {
+                        write!(raw, "{value}").map_err(|_| Error::RenderTooLarge)?;
+                    }
+                    remaining = remaining
+                        .checked_sub(raw.0.len())
+                        .ok_or(Error::RenderTooLarge)?;
+                    mark(&mut text, reference, raw.0)?;
                 },
             }
         }
-        Ok(text)
+        Ok(text.0)
     }
 }
 
@@ -158,9 +206,17 @@ impl FromStr for Template {
     type Err = Error;
 
     fn from_str(text: &str) -> Result<Self, Error> {
+        if text.len() > MAX_SOURCE {
+            return Err(Error::TemplateTooLarge);
+        }
+        let mut references = 0;
         let mut parts = Vec::new();
         let mut rest = text;
         while let Some((before, after)) = rest.split_once("{{") {
+            references += 1;
+            if references > MAX_REFERENCES {
+                return Err(Error::TemplateTooLarge);
+            }
             let (inside, after) = after.split_once("}}").ok_or(Error::Unclosed)?;
             if !before.is_empty() {
                 parts.push(Part::Text(before.to_owned()));

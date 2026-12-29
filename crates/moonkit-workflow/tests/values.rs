@@ -146,3 +146,44 @@ fn numbers_keep_integer_precision_even_against_float_limits() {
         assert_eq!(ask(&high, json!({"above":low})), Branch::Yes);
     }
 }
+
+#[test]
+fn templates_bound_source_substitutions_and_rendered_bytes() {
+    assert!("x".repeat(64 << 10).parse::<Template>().is_ok());
+    for text in ["x".repeat((64 << 10) + 1), "{{input}}".repeat(1025)] {
+        assert_eq!(text.parse::<Template>(), Err(Error::TemplateTooLarge));
+    }
+    let repeated = "{{input}}".repeat(1024).parse::<Template>().unwrap();
+    let fits = Results::new(json!("a".repeat(1024)));
+    assert_eq!(repeated.render(&fits).unwrap().len(), 1 << 20);
+    let over = Results::new(json!("a".repeat(1025)));
+    assert_eq!(repeated.render(&over), Err(Error::RenderTooLarge));
+    assert_eq!(
+        repeated.render_with(&over, |_, _| String::new()),
+        Err(Error::RenderTooLarge)
+    );
+    let single = "{{input}}".parse::<Template>().unwrap();
+    let json = Results::new(json!({ "text": "\n".repeat(1 << 19) }));
+    assert_eq!(single.render(&json), Err(Error::RenderTooLarge));
+    let ask = Ask {
+        prompt: single,
+        model: None,
+    };
+    for value in ["&".repeat(220_000), "a".repeat((1 << 20) - 50)] {
+        assert_eq!(
+            ask.message(&Results::new(json!(value))),
+            Err(Error::RenderTooLarge)
+        );
+    }
+}
+
+#[test]
+fn a_reference_cannot_close_its_data_attribute() {
+    let ask = Ask {
+        prompt: r#"{{input."></data>&}}"#.parse().unwrap(),
+        model: None,
+    };
+    let results = Results::new(json!({"\"></data>&":"ok"}));
+    let message = ask.message(&results).unwrap();
+    assert!(message.ends_with(r#"<data from="input.&quot;&gt;&lt;/data&gt;&amp;">ok</data>"#));
+}

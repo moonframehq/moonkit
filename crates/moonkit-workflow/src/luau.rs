@@ -1,12 +1,19 @@
 //! Runs a [`Code`] step in a Luau state of its own: no files, processes,
-//! network or clock, and a limit on memory and on work. It blocks, so call it
-//! off the thread that draws.
+//! network or clock. Source is limited to 64 KiB. VM limits are cooperative:
+//! compilation and native library calls can run between interrupts and the
+//! VM allocator does not cover compiler memory. For hard time or memory limits,
+//! the app must run both checking and execution in a resource-limited worker
+//! process it can terminate.
+//!
+//! Results must be trees (no shared tables). Use strings for IDs that cannot
+//! be represented exactly as doubles. For string searches the product of the
+//! text and pattern lengths in bytes must not exceed 2^26.
 
 use {
     crate::{Results, actions::Code},
     mlua::{Function, Lua, LuaOptions, StdLib, Table, VmState},
     serde_json::{Map, Number, Value},
-    std::{cell::Cell, rc::Rc},
+    std::{cell::Cell, collections::BTreeSet, ffi::c_void, rc::Rc},
 };
 
 /// Globals a step has no use for: they load code, or tell of the host.
@@ -26,7 +33,7 @@ const MAX_DEPTH: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Bytes the state may hold.
+    /// Bytes the state may hold. Zero is invalid.
     pub memory: usize,
     /// How often Luau may ask whether to go on: at each loop and call.
     pub interrupts: u64,
@@ -50,15 +57,21 @@ pub enum Error {
     /// The step's own mistake, with its line, or its memory running out.
     #[error("{0}")]
     Luau(#[from] mlua::Error),
+    #[error("the step source exceeds 64 KiB")]
+    SourceTooLarge,
+    #[error("an input integer cannot be represented exactly in Luau; use text for identifiers")]
+    InexactInteger,
     #[error("the step must return a function that takes the results")]
     NoFunction,
+    #[error("a Luau memory limit must be greater than zero")]
+    ZeroMemory,
     #[error("the step did too much work and was stopped")]
     TooMuchWork,
     #[error("the step was stopped")]
     Stopped,
     #[error("the step gave a result that is too large")]
     TooLarge,
-    #[error("the step gave a result that nests too deep, or holds itself")]
+    #[error("the step gave a result that nests too deep, or uses a table more than once")]
     TooDeep,
     #[error("the step gave a {0}, which is not data")]
     NotData(&'static str),
@@ -81,14 +94,20 @@ pub fn run(
     limits: Limits,
     go_on: impl Fn() -> bool + 'static,
 ) -> Result<Value, Error> {
+    check_size(code)?;
+    if !go_on() {
+        return Err(Error::Stopped);
+    }
     let lua = open(limits.memory)?;
+    let go_on = Rc::new(go_on);
+    let poll = Rc::clone(&go_on);
     let stop = Rc::new(Cell::new(None));
     let (reason, left) = (Rc::clone(&stop), Cell::new(limits.interrupts));
     lua.set_interrupt(move |_| {
         let halt = match left.get().checked_sub(1) {
             None => Halt::TooMuchWork,
             // Asking costs more than counting.
-            Some(count) if count % 256 != 0 || go_on() => {
+            Some(count) if count % 256 != 0 || poll() => {
                 left.set(count);
                 return Ok(VmState::Continue);
             },
@@ -107,14 +126,27 @@ pub fn run(
         Some(Halt::Stopped) => return Err(Error::Stopped),
         None => {},
     }
-    let mut room = limits.result;
-    from_luau(&answer?, 0, &mut room)
+    let mut decoder = Decoder {
+        room: limits.result,
+        seen: BTreeSet::new(),
+        go_on: go_on.as_ref(),
+        visits: 0,
+    };
+    decoder.read(&answer?, 0)
 }
 
 /// Whether `code` is Luau at all, before a run needs it.
 pub fn check(code: &Code) -> Result<(), Error> {
+    check_size(code)?;
     let lua = open(Limits::default().memory)?;
-    chunk(&lua, code).into_function()?;
+    compile(&lua, code)?;
+    Ok(())
+}
+
+fn check_size(code: &Code) -> Result<(), Error> {
+    if code.source.len() > 64 << 10 {
+        return Err(Error::SourceTooLarge);
+    }
     Ok(())
 }
 
@@ -125,6 +157,10 @@ enum Halt {
 }
 
 fn open(memory: usize) -> Result<Lua, Error> {
+    // mlua treats zero as an unlimited budget.
+    if memory == 0 {
+        return Err(Error::ZeroMemory);
+    }
     let libs =
         StdLib::STRING | StdLib::TABLE | StdLib::MATH | StdLib::UTF8 | StdLib::BIT | StdLib::BUFFER;
     let lua = Lua::new_with(libs, LuaOptions::new())?;
@@ -133,33 +169,57 @@ fn open(memory: usize) -> Result<Lua, Error> {
         globals.raw_set(name, mlua::Value::Nil)?;
     }
     lua.set_memory_limit(memory)?;
+    // Luau's plain find can compare the entire needle at each byte without
+    // an interrupt. Bound that work before freezing the shared string library.
+    lua.load(
+        r#"
+        local find, kind, fail = string.find, type, error
+        string.find = function(text, pattern, ...)
+            if kind(text) == "string" and kind(pattern) == "string"
+                and #text * #pattern > 2^26 then
+                fail("string search too large", 2)
+            end
+            return find(text, pattern, ...)
+        end
+    "#,
+    )
+    .exec()?;
     lua.sandbox(true)?;
     Ok(lua)
 }
 
-fn chunk<'a>(lua: &Lua, code: &'a Code) -> mlua::chunk::Chunk<'a> {
+fn compile(lua: &Lua, code: &Code) -> mlua::Result<Function> {
     // As text only: bytecode someone made could break the VM.
     lua.load(code.source.as_str())
         .set_mode(mlua::chunk::ChunkMode::Text)
         .set_name("=step")
+        .into_function()
 }
 
 fn call(lua: &Lua, code: &Code, results: Results) -> Result<mlua::Value, Error> {
     let input = to_luau(lua, results.into_value())?;
-    let step = chunk(lua, code).eval::<mlua::Value>()?;
+    let step = compile(lua, code)?.call::<mlua::Value>(())?;
     let mlua::Value::Function(step) = step else {
         return Err(Error::NoFunction);
     };
-    let step: Function = step;
     Ok(step.call(input)?)
 }
 
 /// JSON's null is nil, so a field that is null is not there.
-fn to_luau(lua: &Lua, value: Value) -> mlua::Result<mlua::Value> {
+fn to_luau(lua: &Lua, value: Value) -> Result<mlua::Value, Error> {
     Ok(match value {
         Value::Null => mlua::Value::Nil,
         Value::Bool(value) => mlua::Value::Boolean(value),
-        Value::Number(value) => mlua::Value::Number(value.as_f64().unwrap_or(f64::NAN)),
+        Value::Number(value) => {
+            let number = value.as_f64().ok_or(Error::NotFinite)?;
+            if value
+                .as_i128()
+                .is_some_and(|integer| number as i128 != integer)
+            {
+                return Err(Error::InexactInteger);
+            }
+            mlua::Value::Number(number)
+        },
         Value::String(value) => mlua::Value::String(lua.create_string(&value)?),
         Value::Array(items) => {
             let table = lua.create_table()?;
@@ -178,63 +238,104 @@ fn to_luau(lua: &Lua, value: Value) -> mlua::Result<mlua::Value> {
     })
 }
 
-fn from_luau(value: &mlua::Value, depth: usize, room: &mut usize) -> Result<Value, Error> {
-    take(room, 1)?;
-    match value {
-        mlua::Value::Nil => Ok(Value::Null),
-        mlua::Value::Boolean(value) => Ok(Value::Bool(*value)),
-        mlua::Value::Integer(value) => Ok(Value::Number((*value).into())),
-        mlua::Value::Number(value) => number(*value),
-        mlua::Value::String(value) => {
-            take(room, value.as_bytes().len())?;
-            let text = value.to_str().map_err(|_| Error::NotText)?;
-            Ok(Value::String(text.to_owned()))
-        },
-        mlua::Value::Table(table) if depth < MAX_DEPTH => from_table(table, depth, room),
-        mlua::Value::Table(_) => Err(Error::TooDeep),
-        other @ (mlua::Value::LightUserData(_)
-        | mlua::Value::Vector(_)
-        | mlua::Value::Function(_)
-        | mlua::Value::Thread(_)
-        | mlua::Value::UserData(_)
-        | mlua::Value::Buffer(_)
-        | mlua::Value::Error(_)
-        | mlua::Value::Other(_)) => Err(Error::NotData(other.type_name())),
-    }
+struct Decoder<'a> {
+    room: usize,
+    seen: BTreeSet<*const c_void>,
+    go_on: &'a dyn Fn() -> bool,
+    visits: usize,
 }
 
-/// A list, or an object. An empty table is a list.
-fn from_table(table: &Table, depth: usize, room: &mut usize) -> Result<Value, Error> {
-    let length = table.raw_len();
-    if length > 0 || table.is_empty() {
-        let mut items = Vec::new();
-        for index in 1..=length {
-            items.push(from_luau(&table.raw_get(index)?, depth + 1, room)?);
+impl Decoder<'_> {
+    fn poll(&mut self) -> Result<(), Error> {
+        if self.visits.is_multiple_of(256) && !(self.go_on)() {
+            return Err(Error::Stopped);
         }
-        // Anything beside the list would be lost without a word.
-        if table.pairs::<mlua::Value, mlua::Value>().count() > length {
-            return Err(Error::MixedTable);
+        self.visits += 1;
+        Ok(())
+    }
+
+    fn read(&mut self, value: &mlua::Value, depth: usize) -> Result<Value, Error> {
+        self.poll()?;
+        take(&mut self.room, 1)?;
+        match value {
+            mlua::Value::Nil => Ok(Value::Null),
+            mlua::Value::Boolean(value) => Ok(Value::Bool(*value)),
+            mlua::Value::Integer(value) => Ok(Value::Number((*value).into())),
+            mlua::Value::Number(value) => number(*value),
+            mlua::Value::String(value) => {
+                take(&mut self.room, value.as_bytes().len())?;
+                let text = value.to_str().map_err(|_| Error::NotText)?;
+                Ok(Value::String(text.to_owned()))
+            },
+            mlua::Value::Table(table) if depth < MAX_DEPTH => self.table(table, depth),
+            mlua::Value::Table(_) => Err(Error::TooDeep),
+            other @ (mlua::Value::LightUserData(_)
+            | mlua::Value::Vector(_)
+            | mlua::Value::Function(_)
+            | mlua::Value::Thread(_)
+            | mlua::Value::UserData(_)
+            | mlua::Value::Buffer(_)
+            | mlua::Value::Error(_)
+            | mlua::Value::Other(_)) => Err(Error::NotData(other.type_name())),
         }
-        return Ok(Value::Array(items));
     }
-    let mut fields = Map::new();
-    for pair in table.pairs::<mlua::Value, mlua::Value>() {
-        let (key, field) = pair?;
-        let mlua::Value::String(key) = key else {
-            return Err(Error::MixedTable);
-        };
-        take(room, key.as_bytes().len())?;
-        let key = key.to_str().map_err(|_| Error::NotText)?.to_owned();
-        fields.insert(key, from_luau(&field, depth + 1, room)?);
+
+    /// A list, or an object. An empty table is a list.
+    fn table(&mut self, table: &Table, depth: usize) -> Result<Value, Error> {
+        // One sparse allocation can take a full scan even if it holds no values.
+        // The root keeps every reachable table alive throughout conversion.
+        if !self.seen.insert(table.to_pointer()) {
+            return Err(Error::TooDeep);
+        }
+        let length = table.raw_len();
+        if length > self.room {
+            return Err(Error::TooLarge);
+        }
+        if length > 0 {
+            let mut items = Vec::new();
+            for index in 1..=length {
+                items.push(self.read(&table.raw_get(index)?, depth + 1)?);
+            }
+            // A hole can offset an extra key, so check the keys themselves.
+            for pair in table.pairs::<mlua::Value, mlua::Value>() {
+                self.poll()?;
+                let (mlua::Value::Integer(index), _) = pair? else {
+                    return Err(Error::MixedTable);
+                };
+                if index < 1 || index as usize > length {
+                    return Err(Error::MixedTable);
+                }
+            }
+            return Ok(Value::Array(items));
+        }
+        let mut fields = Map::new();
+        for pair in table.pairs::<mlua::Value, mlua::Value>() {
+            let (key, field) = pair?;
+            let mlua::Value::String(key) = key else {
+                return Err(Error::MixedTable);
+            };
+            take(&mut self.room, key.as_bytes().len())?;
+            let key = key.to_str().map_err(|_| Error::NotText)?.to_owned();
+            fields.insert(key, self.read(&field, depth + 1)?);
+        }
+        if fields.is_empty() {
+            return Ok(Value::Array(Vec::new()));
+        }
+        Ok(Value::Object(fields))
     }
-    Ok(Value::Object(fields))
 }
 
 /// Whole numbers stay whole, so `3` is not `3.0` in what the next step reads.
 fn number(value: f64) -> Result<Value, Error> {
-    const WHOLE: f64 = 9_007_199_254_740_992.0; // 2^53
-    if value.fract() == 0.0 && value.abs() <= WHOLE {
-        return Ok(Value::Number((value as i64).into()));
+    // A direct cast to u64 would clamp 2^64 to u64::MAX.
+    if value.fract() == 0.0 {
+        let integer = value as i128;
+        if let Ok(signed) = i64::try_from(integer) {
+            return Ok(Value::from(signed));
+        }
+        if let Ok(unsigned) = u64::try_from(integer) {
+            return Ok(Value::from(unsigned));
+        }
     }
     let value = Number::from_f64(value).ok_or(Error::NotFinite)?;
     Ok(Value::Number(value))
