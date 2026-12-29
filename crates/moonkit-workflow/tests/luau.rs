@@ -117,6 +117,19 @@ fn only_data_comes_out() {
 }
 
 #[test]
+fn a_hole_in_a_list_hides_nothing_beside_it() {
+    let holed = |rest: &str| {
+        run(&format!(
+            "local t = {{1, 2, 3, 4}} t[2] = nil {rest} return t"
+        ))
+    };
+    assert_eq!(holed("").unwrap(), json!([1, null, 3, 4]));
+    for beside in ["t.label = 'kept'", "t[10] = 1", "t[0] = 1", "t[1.5] = 1"] {
+        assert!(matches!(holed(beside), Err(Error::MixedTable)), "{beside}");
+    }
+}
+
+#[test]
 fn a_mistake_says_its_line() {
     let error = run("\n\nerror('oh no')").unwrap_err().to_string();
     assert!(error.contains("step:3: oh no"), "{error}");

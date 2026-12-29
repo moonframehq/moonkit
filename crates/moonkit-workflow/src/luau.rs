@@ -75,6 +75,9 @@ pub enum Error {
 /// Runs `code` with the results so far, and gives its own. `go_on` is asked
 /// often and from this thread: say no once the person stopped the run or its
 /// time is up.
+///
+/// Luau has only floats: a whole number beyond 2^53 is rounded before the
+/// code sees it. An id that long should be text in the result it comes from.
 pub fn run(
     code: &Code,
     results: Results,
@@ -207,13 +210,16 @@ fn from_luau(value: &mlua::Value, depth: usize, room: &mut usize) -> Result<Valu
 fn from_table(table: &Table, depth: usize, room: &mut usize) -> Result<Value, Error> {
     let length = table.raw_len();
     if length > 0 || table.is_empty() {
+        // Anything beside the list would be lost without a word. Counting is
+        // not enough: a hole in the list makes room for a named field.
+        for pair in table.pairs::<mlua::Value, mlua::Value>() {
+            if !is_place(&pair?.0, length) {
+                return Err(Error::MixedTable);
+            }
+        }
         let mut items = Vec::new();
         for index in 1..=length {
             items.push(from_luau(&table.raw_get(index)?, depth + 1, room)?);
-        }
-        // Anything beside the list would be lost without a word.
-        if table.pairs::<mlua::Value, mlua::Value>().count() > length {
-            return Err(Error::MixedTable);
         }
         return Ok(Value::Array(items));
     }
@@ -228,6 +234,17 @@ fn from_table(table: &Table, depth: usize, room: &mut usize) -> Result<Value, Er
         fields.insert(key, from_luau(&field, depth + 1, room)?);
     }
     Ok(Value::Object(fields))
+}
+
+/// Whether `key` is a place in a list of `length`.
+fn is_place(key: &mlua::Value, length: usize) -> bool {
+    if let mlua::Value::Integer(key) = key {
+        return usize::try_from(*key).is_ok_and(|key| (1..=length).contains(&key));
+    }
+    let mlua::Value::Number(key) = key else {
+        return false;
+    };
+    key.fract() == 0.0 && (1.0..=length as f64).contains(key)
 }
 
 /// Whole numbers stay whole, so `3` is not `3.0` in what the next step reads.
