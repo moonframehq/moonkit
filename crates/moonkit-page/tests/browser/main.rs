@@ -22,7 +22,9 @@ fn run(name: &str, html: &str, scripts: &[&str]) -> Vec<String> {
     fs::create_dir_all(&dir).unwrap();
     let mut page = format!(
         "<!doctype html><meta charset=utf-8><title>Test</title><body>{html}<script>\n\
-         addEventListener('load', () => {{ const out = [];\n"
+         addEventListener('load', () => {{ const out = [];\n\
+         // However long the browser takes to start.\n\
+         Date.now = () => 0;\n"
     );
     for script in scripts {
         let script = serde_json::to_string(script).unwrap().replace("</", "<\\/");
@@ -454,6 +456,72 @@ fn a_page_cannot_pass_for_the_one_that_was_read() {
     assert_eq!(answers[1], stale);
     assert_eq!(answers[3], stale, "nor is another reader's snapshot");
     assert_eq!(answers[4], "");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn an_action_nobody_waits_for_any_more_is_not_done() {
+    let mut reader = Reader::default();
+    let read = reader.read();
+    let click = Action::Click.on(&reader, id("s1e1"));
+    let html = "<button onclick='window.paid = (window.paid || 0) + 1'>Pay</button>";
+    let answers = run("late", html, &[
+        read.script(),
+        click.script(),
+        "Date.now = () => 8e15; 0",
+        click.script(),
+        "window.paid",
+    ]);
+    assert!(answers[1].contains("done"), "{}", answers[1]);
+    assert_eq!(answers[3], r#"{"refused":{"why":"too_late"}}"#);
+    assert_eq!(answers[4], "1");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_page_cannot_hide_behind_the_names_it_gives() {
+    let names = |names: &str| -> String {
+        names
+            .split(' ')
+            .map(|name| format!("<input type=hidden name={name}>"))
+            .collect()
+    };
+    // The document answers with these by name.
+    let document: String = "body title querySelectorAll scrollingElement documentElement \
+                            elementFromPoint getElementById"
+        .split(' ')
+        .map(|name| format!("<img name={name}>"))
+        .collect();
+    let form = names(
+        "matches type shadowRoot getAttribute localName isContentEditable labels title alt \
+         placeholder querySelector closest checkVisibility getBoundingClientRect innerText \
+         parentElement parentNode getRootNode getClientRects childNodes contains nodeType host \
+         isConnected scrollIntoView dispatchEvent focus requestSubmit",
+    );
+    let html = format!(
+        "{document}<form tabindex=0 onclick='window.clicked = true' \
+         onsubmit='window.sent = true; return false'>It costs 900 \
+         <input aria-label=Name>{form}</form>"
+    );
+    let (snapshot, outcomes, checked) = act(
+        "clobbers",
+        &html,
+        &[
+            ("s1e1", Action::Click),
+            ("s1e2", fill("Ada")),
+            ("s1e2", Action::Press { key: Key::Enter }),
+        ],
+        "[window.clicked, window.sent, document.querySelector.call(document, '[aria-label]').value].join()",
+    );
+    assert_eq!(snapshot.title, "Test");
+    assert!(snapshot.text.contains("It costs 900"), "{}", snapshot.text);
+    let lines: Vec<String> = snapshot.elements.iter().map(ToString::to_string).collect();
+    assert_eq!(lines, [
+        r#"[s1e1] form "It costs 900""#,
+        r#"[s1e2] textbox "Name""#
+    ]);
+    assert!(outcomes.iter().all(done), "{outcomes:?}");
+    assert_eq!(checked, "true,true,Ada");
 }
 
 #[test]

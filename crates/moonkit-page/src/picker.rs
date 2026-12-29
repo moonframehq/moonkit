@@ -22,13 +22,12 @@
 use {
     crate::{
         Anchor, Covered, ElementAnchor, Note, Point, Rect, RegionAnchor, SelectionAnchor,
-        SentAnchor, Size,
+        SentAnchor, Size, script,
     },
     serde::{Deserialize, Serialize},
 };
 
 const SCRIPT: &str = include_str!("picker.js");
-const FIELDS: &str = include_str!("fields.js");
 /// Longer messages are dropped unread.
 const MAX_MESSAGE: usize = 64 * 1024;
 
@@ -54,7 +53,7 @@ pub fn start<'a>(notes: impl IntoIterator<Item = &'a Note>) -> String {
         .collect();
     // JSON is a JavaScript expression, so the markers arrive as data.
     let markers = serde_json::json!(markers);
-    format!("{}({}, {markers})", SCRIPT.trim(), FIELDS.trim())
+    format!("{}({}, {markers})", SCRIPT.trim(), script::fields())
 }
 
 #[must_use]

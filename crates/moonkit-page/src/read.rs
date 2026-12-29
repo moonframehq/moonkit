@@ -1,5 +1,5 @@
 use {
-    crate::{Call, Error, Point, Rect, Result, Size, clean},
+    crate::{Call, Error, Point, Rect, Result, Size, clean, script, watch::Watch},
     serde::Deserialize,
     std::{
         fmt,
@@ -10,7 +10,6 @@ use {
 };
 
 const SCRIPT: &str = include_str!("read.js");
-const FIELDS: &str = include_str!("fields.js");
 /// Elements a snapshot lists; [`Snapshot::omitted`] counts the others.
 const MAX_ELEMENTS: usize = 200;
 const MAX_TEXT: usize = 8000;
@@ -29,6 +28,7 @@ pub struct Reader {
     last: u32,
     /// Makes the tokens, which a page learns only for its own snapshots.
     key: RandomState,
+    pub(crate) watch: Watch,
 }
 
 impl Reader {
@@ -40,11 +40,14 @@ impl Reader {
         let script = format!(
             "{}({}, {snapshot}, \"{}\", {MAX_ELEMENTS}, {MAX_TEXT})",
             SCRIPT.trim(),
-            FIELDS.trim(),
+            script::fields(),
             self.token(snapshot)
         );
+        let watch = self.watch.clone();
         Call::new(script, move |answer| {
-            Ok(serde_json::from_str::<Raw>(answer)?.on(snapshot))
+            let raw = serde_json::from_str::<Raw>(answer)?;
+            watch.read(raw.now);
+            Ok(raw.on(snapshot))
         })
     }
 
@@ -183,6 +186,8 @@ impl fmt::Display for Snapshot {
 
 #[derive(Deserialize)]
 struct Raw {
+    /// The page's clock, in milliseconds since 1970.
+    now: i64,
     title: String,
     url: String,
     text: String,
