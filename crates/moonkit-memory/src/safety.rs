@@ -67,11 +67,22 @@ pub fn check(text: &str, tags: &[&str]) -> Result<(), Unsafe> {
     Ok(())
 }
 
-/// Whether `after` a tag's name comes the rest of a tag, up to its `>` on the
-/// same line, rather than the rest of a comparison.
+/// Whether `after` a tag's name comes the rest of a tag, up to its `>`, rather
+/// than the rest of a comparison such as `< memory && x > 0`. A quoted
+/// attribute holds anything, and one cut short by another `<` counts too.
 fn closes(after: &str) -> bool {
-    let part = |c: char| c.is_alphanumeric() || " \t-_=/:.\"'".contains(c);
-    after.trim_start_matches(part).starts_with('>')
+    let mut quoted = None;
+    for c in after.chars() {
+        match (quoted, c) {
+            (Some(mark), _) if c == mark => quoted = None,
+            (Some(_), _) => {},
+            (None, '>') => return true,
+            (None, '"' | '\'') => quoted = Some(c),
+            (None, _) if c.is_alphanumeric() || c.is_whitespace() || "-_=/:.".contains(c) => {},
+            (None, _) => return false,
+        }
+    }
+    quoted.is_some()
 }
 
 /// Whether the lowercase `text` opens or closes one of [`TAGS`] or `tags`.
