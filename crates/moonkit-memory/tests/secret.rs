@@ -43,6 +43,8 @@ fn secrets_are_refused() {
         ("pass", "word=MyStrongPassword"),
         ("pass", "word: \"correct horse battery\""),
         ("db_pass", "word: \"s3cret pass\""),
+        ("PASS", "WORD=\" hunter22\""),
+        ("pass", "word: ' hunter22 '"),
         // YAML.
         ("pass", "word: Ab1!@#$%"),
         ("pass", "word: correcthorse"),

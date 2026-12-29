@@ -314,11 +314,18 @@ fn quoted(value: &str, setting: bool, name: &str) -> bool {
     if quotes == 2 && (inside.is_empty() || inside.starts_with(ends)) {
         return false;
     }
-    // One before a space closes the string that holds the name, as in
-    // `grep "TOKEN=" file`. Three open a value that may start on a later line.
+    // One before a space may close a string that holds the name, as in
+    // `grep "TOKEN=" file`, or open a value that starts with one. It is a value
+    // when a second quote ends a single word.
     if quotes == 1 && inside.starts_with([' ', '\t']) {
-        return false;
+        let end = inside
+            .char_indices()
+            .take(LONGEST)
+            .find(|&(_, c)| c == mark);
+        let held = end.and_then(|(end, _)| inside.get(..end)).map(str::trim);
+        return held.is_some_and(|held| filled(held) && !held.contains(char::is_whitespace));
     }
+    // Three open a value that may start on a later line.
     let inside = if quotes > 2 {
         inside.trim_start()
     } else {
