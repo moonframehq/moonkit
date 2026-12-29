@@ -479,6 +479,47 @@ fn an_action_nobody_waits_for_any_more_is_not_done() {
 
 #[test]
 #[ignore = "needs a browser"]
+fn an_action_the_page_holds_up_past_its_time_is_not_done() {
+    let html = "<button>Pay</button><input aria-label=Name><select aria-label=Size>\
+                <option>S<option>L</select><div contenteditable aria-label=Note>old</div>\
+                <form onsubmit='window.sent = true; return false'><input aria-label=Card></form>";
+    // A page without a window hears no focus of its own.
+    let busy = "const hold = () => { Date.now = () => 8e15; }; \
+                HTMLElement.prototype.focus = hold; \
+                for (const kind of ['mousedown', 'keydown']) document.addEventListener(kind, hold); \
+                document.addEventListener('click', () => { window.paid = true; }); 0";
+    let mut reader = Reader::default();
+    let read = reader.read();
+    let actions = [
+        ("s1e1", Action::Click),
+        ("s1e2", fill("Ada")),
+        ("s1e3", fill("L")),
+        ("s1e4", fill("new")),
+        ("s1e5", Action::Press { key: Key::Enter }),
+    ]
+    .map(|(element, action)| action.on(&reader, id(element)));
+    let mut scripts = vec![read.script(), busy];
+    for action in &actions {
+        scripts.extend(["Date.now = () => 0; 0", action.script()]);
+    }
+    scripts.push(
+        "[window.paid, window.sent, document.querySelector('input').value, \
+         document.querySelector('select').value, \
+         document.querySelector('[contenteditable]').textContent].join()",
+    );
+    let answers = run("held", html, &scripts);
+    for at in 0..actions.len() {
+        assert_eq!(
+            answers[3 + 2 * at],
+            r#"{"refused":{"why":"too_late"}}"#,
+            "{at}"
+        );
+    }
+    assert_eq!(answers.last().unwrap(), ",,,S,old");
+}
+
+#[test]
+#[ignore = "needs a browser"]
 fn a_page_cannot_hide_behind_the_names_it_gives() {
     let names = |names: &str| -> String {
         names

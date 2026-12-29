@@ -17,22 +17,22 @@ struct Known {
     /// How many milliseconds the page's clock is ahead of ours: the browser may
     /// run on another computer.
     ahead: AtomicI64,
-    /// The snapshot an action was asked of and never heard from; none is 0.
+    /// The newest snapshot an action was asked of and never heard from; none
+    /// is 0. Actions on the ones before it are refused as stale.
     unheard: AtomicU32,
 }
 
 impl Watch {
-    /// The page's clock said `now`, just now.
-    pub(crate) fn read(&self, now: i64) {
-        let ahead = now.saturating_sub(ours());
+    /// The page's clock said `now` when ours said `ours`.
+    pub(crate) fn read(&self, now: i64, ours: i64) {
+        let ahead = now.saturating_sub(ours);
         self.0.ahead.store(ahead, Ordering::Relaxed);
     }
 
-    /// The time `limit` from now, by the page's clock.
-    pub(crate) fn until(&self, limit: Duration) -> i64 {
+    /// The time `limit` after `ours`, by the page's clock.
+    pub(crate) fn until(&self, limit: Duration, ours: i64) -> i64 {
         let limit = i64::try_from(limit.as_millis()).unwrap_or(i64::MAX);
-        ours()
-            .saturating_add(self.0.ahead.load(Ordering::Relaxed))
+        ours.saturating_add(self.0.ahead.load(Ordering::Relaxed))
             .saturating_add(limit)
     }
 
@@ -68,12 +68,13 @@ impl Drop for Acting {
     fn drop(&mut self) {
         if !self.heard {
             let snapshot = self.snapshot.get();
-            self.watch.0.unheard.store(snapshot, Ordering::Relaxed);
+            self.watch.0.unheard.fetch_max(snapshot, Ordering::Relaxed);
         }
     }
 }
 
-fn ours() -> i64 {
+/// Our clock, in milliseconds as the page's.
+pub(crate) fn ours() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |since| {
         i64::try_from(since.as_millis()).unwrap_or(i64::MAX)

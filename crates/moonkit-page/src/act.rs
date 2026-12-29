@@ -1,5 +1,5 @@
 use {
-    crate::{Call, ElementId, Point, Reader, Rect, clean, script},
+    crate::{Call, ElementId, Point, Reader, Rect, clean, script, watch},
     serde::{Deserialize, Serialize},
     std::{fmt, time::Duration},
 };
@@ -45,6 +45,10 @@ impl Action {
     /// busy for longer refuses it as [`Refusal::TooLate`], so one an app gave up
     /// on is not done behind its back: wait for an answer a little longer than
     /// this, and don't stop an action by dropping its answer alone.
+    ///
+    /// It guards against a busy page, not a hostile one: where scripts are
+    /// [`Shared`](crate::Scripts::Shared) a page can change the clock this is
+    /// told by, as it can call its own click handlers.
     pub const LIMIT: Duration = Duration::from_secs(4);
 
     /// `reader` is the one that read `element`: with any other it is refused
@@ -66,7 +70,7 @@ impl Action {
                 Ok(serde_json::from_str::<Raw>(answer)?.into())
             });
         }
-        let until = reader.watch.until(Self::LIMIT);
+        let until = reader.watch.until(Self::LIMIT, watch::ours());
         let script = format!(
             "{}({}, {snapshot}, \"{token}\", {number}, {action}, {until})",
             SCRIPT.trim(),
@@ -122,7 +126,9 @@ pub enum Refusal {
     /// The field holds only what it can read, such as a number or a date, and
     /// this is not that. It keeps what it held.
     InvalidValue,
-    /// The page was busy for [`Action::LIMIT`]. Nothing was done.
+    /// The page was busy for [`Action::LIMIT`], before the action or in what it
+    /// does as one begins. It was not clicked, filled in or sent, though it may
+    /// have heard the press of the button or key.
     TooLate,
     /// No answer came to an earlier action, which may have been done: read the
     /// page again. This one was not done.
@@ -139,7 +145,7 @@ impl fmt::Display for Refusal {
             Self::Covered { by } => write!(f, "something else is over the element: {by:?}"),
             Self::NotEditable => f.write_str("the element takes no text"),
             Self::NoSuchOption => f.write_str("the list has no such option"),
-            Self::TooLate => f.write_str("the page was busy for too long, so nothing was done"),
+            Self::TooLate => f.write_str("the page was busy for too long, so this was not done"),
             Self::Unsure => f.write_str(
                 "this was not done, as an earlier action got no answer and may have been done: \
                  read the page again to see",

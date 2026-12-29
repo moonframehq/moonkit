@@ -15,7 +15,9 @@
   var refuse = function (why, by) { return json({ refused: { why: why, by: by } }); };
   // A page that was busy gets to this when nobody waits for it any more: the
   // app may have asked again, or stopped.
-  if (Date.now() > until) return refuse("too_late");
+  // So is asked again after what runs the page's own code.
+  var late = function () { return Date.now() > until; };
+  if (late()) return refuse("too_late");
   var state = window.__moonkitPage;
   // Another page can guess the snapshot's number, but not its token.
   var element = state && state.snapshot === snapshot && state.token === token ? state.elements[number - 1] : null;
@@ -91,6 +93,7 @@
     if (pressed && fire(MouseEvent, "mousedown", down)) dom.call(element, "focus", { preventScroll: true });
     fire(PointerEvent, "pointerup", Object.assign({}, up, pointer));
     if (pressed) fire(MouseEvent, "mouseup", up);
+    if (late()) return refuse("too_late");
     fire(MouseEvent, "click", up);
     return done();
   }
@@ -110,11 +113,13 @@
       });
       if (!option || option.disabled) return refuse("no_option");
       dom.call(element, "focus", { preventScroll: true });
+      if (late()) return refuse("too_late");
       // Not by its value, which another option can share.
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "selectedIndex").set.call(element, option.index);
     } else if (tag === "textarea" || (tag === "input" && !/^(button|submit|reset|image|checkbox|radio|file|hidden)$/.test(element.type))) {
       if (element.readOnly) return refuse("not_editable");
       dom.call(element, "focus", { preventScroll: true });
+      if (late()) return refuse("too_late");
       // The prototype's own setter: a framework that watches the field's
       // value hears the change as one a person made.
       var proto = tag === "textarea" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -127,6 +132,7 @@
       }
     } else if (dom.get(element, "isContentEditable")) {
       dom.call(element, "focus", { preventScroll: true });
+      if (late()) return refuse("too_late");
       getSelection().selectAllChildren(element);
       // Deprecated, and still the one way an editor hears as typing.
       dom.call(document, "execCommand", action.text ? "insertText" : "delete", false, action.text);
@@ -143,6 +149,7 @@
     dom.call(element, "focus", { preventScroll: true });
     var key = { key: action.key, code: action.key };
     var allowed = fire(KeyboardEvent, "keydown", key);
+    if (late()) return refuse("too_late");
     // A script's key press does nothing by itself: Enter is given what it does.
     if (allowed && action.key === "Enter") {
       var name = dom.get(element, "localName");

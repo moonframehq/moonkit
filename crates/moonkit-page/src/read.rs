@@ -1,5 +1,8 @@
 use {
-    crate::{Call, Error, Point, Rect, Result, Size, clean, script, watch::Watch},
+    crate::{
+        Call, Error, Point, Rect, Result, Size, clean, script,
+        watch::{self, Watch},
+    },
     serde::Deserialize,
     std::{
         fmt,
@@ -43,10 +46,10 @@ impl Reader {
             script::fields(),
             self.token(snapshot)
         );
-        let watch = self.watch.clone();
+        let clock = self.watch.clone();
         Call::new(script, move |answer| {
             let raw = serde_json::from_str::<Raw>(answer)?;
-            watch.read(raw.now);
+            clock.read(raw.now, watch::ours());
             Ok(raw.on(snapshot))
         })
     }
