@@ -82,7 +82,10 @@ fn assigned(word: &str, after: &[&str]) -> bool {
         if !named(name, mark == "=") {
             return false;
         }
-        let bare = value.chars().nth(SHORTEST - 1).is_none() && !value.contains(token_char);
+        // Two quotes are a value that is empty, not one still to come.
+        let empty = value.starts_with("\"\"") || value.starts_with("''");
+        let bare =
+            !empty && value.chars().nth(SHORTEST - 1).is_none() && !value.contains(token_char);
         let value = if bare {
             next(0)
         } else {

@@ -164,6 +164,10 @@ fn words_that_only_start_as_a_secret_are_not_one() {
         r#"{"has_password":false,"name":"bob"}"#,
         r#"password="""#,
         r#"password=""&user=bob"#,
+        r#"password="" disables password login"#,
+        "PASSWORD='' disables password login",
+        r#"password = "" disables password login"#,
+        r#"password: "" disables password login"#,
         "ghp_short",
         "akimbo",
     ] {
