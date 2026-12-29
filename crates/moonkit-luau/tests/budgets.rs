@@ -34,6 +34,16 @@ fn an_endless_loop_runs_out_of_instructions() {
 }
 
 #[test]
+fn a_backtracking_pattern_runs_out_of_instructions() {
+    let (lua, _) = sealed(Policy::Deterministic, TIGHT);
+    let error = lua
+        .load("string.find(string.rep('x', 100000), 'x-y')")
+        .exec()
+        .unwrap_err();
+    assert!(ran_out(&error), "{error:?}");
+}
+
+#[test]
 fn reset_gives_the_next_run_the_whole_budget() {
     let (lua, meter) = sealed(Policy::Deterministic, TIGHT);
     let busy = lua

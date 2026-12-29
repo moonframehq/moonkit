@@ -18,8 +18,16 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! Load every script with [`text`]. Luau does not verify bytecode, so a file
-//! loaded as bytecode could escape the sandbox.
+//! Load every script with [`text`], never with `Lua::load` alone. Luau does not
+//! verify bytecode, so a file loaded as bytecode could escape the sandbox, and
+//! `Lua::load` takes bytecode unless told otherwise, on a sealed state too. An
+//! app can have Clippy refuse that call with `disallowed-methods`.
+//!
+//! The instruction budget is not a time limit. It counts loop iterations, calls
+//! and pattern matching steps, but nothing inside the rest of a library call:
+//! a `%b` pattern or a plain `string.find` over strings of megabytes can run for
+//! hours, and nothing stops it. An app that must answer in bounded time has to
+//! run scripts in a process it can kill.
 //!
 //! The crate has no features. It gives [`mlua`] types, so an app must depend on
 //! the same version of it.

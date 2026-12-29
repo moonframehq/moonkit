@@ -11,7 +11,8 @@ use {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Luau's interrupt checks between two [`Meter::reset`]s: one per loop
-    /// iteration and call, roughly.
+    /// iteration, call and pattern matching step, roughly. Work a library call
+    /// does between two checks is not counted, so this does not bound time.
     pub interrupts: u64,
     /// Bytes the state may hold.
     pub memory: usize,
