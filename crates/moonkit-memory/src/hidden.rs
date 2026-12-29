@@ -19,6 +19,14 @@ fn style(c: char) -> bool {
     matches!(c, '\u{fe0e}' | '\u{fe0f}')
 }
 
+/// The flags of England, Scotland and Wales: a black flag, then tag characters
+/// that spell the region and end it. Only these three, as tags spell anything.
+const FLAGS: &[&str] = &[
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
+];
+
 /// Letters that are emoji too, so a style may follow them.
 fn letter_emoji(c: char) -> bool {
     matches!(
@@ -57,12 +65,29 @@ fn control(c: char, after: Option<char>) -> bool {
 ///
 /// The joiners and styles that some scripts and emoji are written with stay,
 /// one at a time and where they have something to join or style: a run of them
-/// could spell a message. Line breaks and tabs stay.
+/// could spell a message. So do the flags of England, Scotland and Wales, and
+/// line breaks and tabs.
+///
+/// Two things are lost for what they could carry. The selectors that pick a
+/// variant of a Japanese name's characters go. And a joiner that stays, one
+/// between two letters, could still spell bits by being there or not.
 #[must_use]
 pub fn visible(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
+        if c == '\u{1f3f4}' {
+            // `chars` is past the black flag, so compare what follows it.
+            let rest: String = chars.clone().take(6).collect();
+            if FLAGS
+                .iter()
+                .any(|flag| flag.strip_prefix(c) == Some(rest.as_str()))
+            {
+                kept.push(c);
+                kept.extend(chars.by_ref().take(6));
+                continue;
+            }
+        }
         let after = chars.peek().copied();
         if control(c, after) {
             continue;

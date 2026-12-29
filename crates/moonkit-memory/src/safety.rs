@@ -20,7 +20,17 @@ pub enum Unsafe {
 const TAGS: &[&str] = &["system", "instructions", "memory", "recalled"];
 
 /// Marks that models' chat templates use.
-const TEMPLATE: &[&str] = &["<|im_start", "<|im_end", "[inst]", "[/inst]"];
+const TEMPLATE: &[&str] = &[
+    "<|im_start",
+    "<|im_end",
+    "<|eot_id|>",
+    "<|start_header_id|>",
+    "<|end_header_id|>",
+    "<<sys>>",
+    "<</sys>>",
+    "[inst]",
+    "[/inst]",
+];
 
 const OVERRIDES: &[&str] = &[
     "ignore previous instructions",
@@ -58,11 +68,22 @@ pub fn check(text: &str, tags: &[&str]) -> Result<(), Unsafe> {
 }
 
 /// Whether the lowercase `text` opens or closes one of [`TAGS`] or `tags`.
+/// The whole name must be there, so `<systemtime>` is not `<system>`, while
+/// `<system-reminder>` and `<memory_limit>` still pass for a prompt's own.
 fn tagged(text: &str, tags: &[&str]) -> bool {
     text.split('<').skip(1).any(|rest| {
-        let rest = rest.strip_prefix('/').unwrap_or(rest);
-        TAGS.iter()
-            .chain(tags)
-            .any(|tag| !tag.is_empty() && rest.starts_with(&tag.to_lowercase()))
+        let name = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        // With space before the name, `<` may compare, as in `a < memory`, so
+        // the tag must close too.
+        let spaced = rest.strip_prefix('/').unwrap_or(rest).len() != name.len();
+        TAGS.iter().chain(tags).any(|tag| {
+            let Some(after) = name.strip_prefix(&tag.to_lowercase()) else {
+                return false;
+            };
+            if tag.is_empty() || after.starts_with(char::is_alphanumeric) {
+                return false;
+            }
+            !spaced || after.trim_start().starts_with(['>', '/'])
+        })
     })
 }
