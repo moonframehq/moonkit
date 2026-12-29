@@ -172,6 +172,9 @@ fn a_word_of_a_note_counts_for_one_keyword() {
     ] {
         assert!(!Keywords::new(prompt).unwrap().bear([note]), "{prompt}");
     }
+    // The first place of one keyword may be the only place of another.
+    let keywords = Keywords::new("alpha_beta betamax").unwrap();
+    assert!(keywords.bear(["alpha betamax alpha beta"]));
     let keywords = Keywords::new("log logs").unwrap();
     assert!(keywords.bear(["logs of the logger"]));
 }

@@ -3,7 +3,6 @@
 
 use {
     crate::{Query, query::words},
-    std::{cmp::Reverse, collections::HashSet},
     unicode_normalization::{UnicodeNormalization, char::is_combining_mark},
 };
 
@@ -49,22 +48,29 @@ fn tokens(text: &str) -> impl Iterator<Item = String> {
         .map(folded)
 }
 
-/// Where `held` first has the tokens of `keyword` side by side, the last as
-/// the start of one, as FTS5 finds `"rust_log"*`, using no word in `used`.
-fn found<'a>(
-    held: &'a [Vec<String>],
-    keyword: &[String],
-    used: &HashSet<&str>,
-) -> Option<&'a [String]> {
-    let (last, first) = keyword.split_last()?;
-    held.iter()
-        .flat_map(|field| field.windows(keyword.len()))
-        .find(|window| {
-            window
-                .split_last()
-                .is_some_and(|(end, start)| start == first && end.starts_with(last.as_str()))
-                && window.iter().all(|word| !used.contains(word.as_str()))
-        })
+/// The most places of one keyword that are compared.
+const PLACES: usize = 32;
+
+/// The different words of `held` that have the tokens of `keyword` side by
+/// side, the last as the start of one, as FTS5 finds `"rust_log"*`.
+fn places<'a>(held: &'a [Vec<String>], keyword: &[String]) -> Vec<&'a [String]> {
+    let Some((last, first)) = keyword.split_last() else {
+        return Vec::new();
+    };
+    let mut places: Vec<&[String]> = Vec::new();
+    for window in held.iter().flat_map(|field| field.windows(keyword.len())) {
+        let holds = window
+            .split_last()
+            .is_some_and(|(end, start)| start == first && end.starts_with(last.as_str()));
+        if !holds || places.contains(&window) {
+            continue;
+        }
+        places.push(window);
+        if places.len() == PLACES {
+            break;
+        }
+    }
+    places
 }
 
 /// The words that say what a prompt is about: lowercase, each once, in order,
@@ -124,22 +130,27 @@ impl Keywords {
             .into_iter()
             .map(|field| tokens(field).collect())
             .collect();
-        // The longest first: `logs` can be only itself, `log` many words.
-        let mut keywords: Vec<Vec<String>> = self
-            .words
-            .iter()
-            .map(|keyword| tokens(keyword).collect())
-            .collect();
-        keywords.sort_by_key(|keyword| Reverse(keyword.iter().map(String::len).sum::<usize>()));
-        let mut used = HashSet::new();
-        let mut count = 0;
-        for keyword in &keywords {
-            let Some(window) = found(&held, keyword, &used) else {
-                continue;
+        // Two keywords need places that share no word, so that `logs` is not
+        // both `log` and `logs`. Any place of one may be the one that does.
+        let mut earlier: Vec<&[String]> = Vec::new();
+        for keyword in &self.words {
+            let keyword: Vec<String> = tokens(keyword).collect();
+            let places = places(&held, &keyword);
+            let apart = |place: &&[String]| {
+                earlier
+                    .iter()
+                    .any(|other| place.iter().all(|word| !other.contains(word)))
             };
-            used.extend(window.iter().map(String::as_str));
-            count += 1;
+            let enough = if self.words.len() < NEEDED {
+                !places.is_empty()
+            } else {
+                places.iter().any(apart)
+            };
+            if enough {
+                return true;
+            }
+            earlier.extend(places);
         }
-        count >= self.words.len().min(NEEDED)
+        false
     }
 }
