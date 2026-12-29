@@ -5,11 +5,12 @@
 use {
     mlua::Lua,
     moonkit_luau::{Limits, Meter, OutOfInstructions, Policy, open, seal},
+    std::num::NonZeroUsize,
 };
 
 const TIGHT: Limits = Limits {
     interrupts: 10_000,
-    memory: 4 * 1024 * 1024,
+    memory: NonZeroUsize::new(4 * 1024 * 1024).unwrap(),
 };
 
 fn sealed(policy: Policy, limits: Limits) -> (Lua, Meter) {
@@ -41,6 +42,14 @@ fn a_backtracking_pattern_runs_out_of_instructions() {
         .exec()
         .unwrap_err();
     assert!(ran_out(&error), "{error:?}");
+}
+
+/// `mlua/send`, which any crate in an app's build may turn on, needs the
+/// interrupt and so the meter to cross threads.
+#[test]
+fn the_meter_can_cross_threads() {
+    fn crosses<T: Send + Sync>() {}
+    crosses::<Meter>();
 }
 
 #[test]

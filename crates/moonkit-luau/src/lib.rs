@@ -26,7 +26,7 @@
 //! The instruction budget is not a time limit. It counts loop iterations, calls
 //! and pattern matching steps, but nothing inside the rest of a library call:
 //! a `%b` pattern or a plain `string.find` over strings of megabytes can run for
-//! hours, and nothing stops it. An app that must answer in bounded time has to
+//! minutes or hours, and nothing stops it. An app that must answer in bounded time has to
 //! run scripts in a process it can kill.
 //!
 //! The crate has no features. It gives [`mlua`] types, so an app must depend on

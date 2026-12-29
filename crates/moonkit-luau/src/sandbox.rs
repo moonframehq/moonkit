@@ -4,7 +4,13 @@ use {
         Lua, LuaOptions, StdLib, Value, VmState,
         chunk::{Chunk, ChunkMode},
     },
-    std::{cell::Cell, rc::Rc},
+    std::{
+        num::NonZeroUsize,
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        },
+    },
 };
 
 /// What a state may use.
@@ -14,15 +20,20 @@ pub struct Limits {
     /// iteration, call and pattern matching step, roughly. Work a library call
     /// does between two checks is not counted, so this does not bound time.
     pub interrupts: u64,
-    /// Bytes the state may hold.
-    pub memory: usize,
+    /// Bytes the state may hold. Not zero, which Luau would read as no limit.
+    pub memory: NonZeroUsize,
 }
+
+const DEFAULT_MEMORY: NonZeroUsize = match NonZeroUsize::new(32 * 1024 * 1024) {
+    Some(bytes) => bytes,
+    None => NonZeroUsize::MIN,
+};
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
             interrupts: 10_000_000,
-            memory: 32 * 1024 * 1024,
+            memory: DEFAULT_MEMORY,
         }
     }
 }
@@ -44,8 +55,9 @@ const REMOVED: &[&str] = &[
 /// loading and output, which none gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
-    /// The same calls every time: no randomness, and no way to catch a refusal
-    /// of the app's and carry on. For a script whose steps are planned ahead.
+    /// No `math.random`, and no way to catch a refusal of the app's and carry
+    /// on. For a script whose steps are planned ahead. It does not make every
+    /// run identical: `tostring` of a table still shows its address.
     Deterministic,
     /// A script that keeps running, such as a mod: it may catch errors and use
     /// `math.random`.
@@ -55,16 +67,16 @@ pub enum Policy {
 /// Counts a state's interrupt checks. Its clones count together. Reset it
 /// before each load and call, so each gets the whole budget.
 #[derive(Clone, Debug, Default)]
-pub struct Meter(Rc<Cell<u64>>);
+pub struct Meter(Arc<AtomicU64>);
 
 impl Meter {
     pub fn reset(&self) {
-        self.0.set(0);
+        self.0.store(0, Ordering::Relaxed);
     }
 
     /// Interrupt checks since the last reset.
     pub fn used(&self) -> u64 {
-        self.0.get()
+        self.0.load(Ordering::Relaxed)
     }
 }
 
@@ -88,11 +100,10 @@ pub fn open(limits: Limits, policy: Policy, meter: &Meter) -> Result<Lua> {
             math.raw_set("randomseed", Value::Nil)?;
         },
     }
-    lua.set_memory_limit(limits.memory)?;
+    lua.set_memory_limit(limits.memory.get())?;
     let count = meter.0.clone();
     lua.set_interrupt(move |_| {
-        let used = count.get().saturating_add(1);
-        count.set(used);
+        let used = count.fetch_add(1, Ordering::Relaxed).saturating_add(1);
         if used > limits.interrupts {
             return Err(mlua::Error::external(OutOfInstructions));
         }
