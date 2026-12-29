@@ -82,8 +82,13 @@ fn assigned(word: &str, after: &[&str]) -> bool {
         if !named(name, mark == "=") {
             return false;
         }
-        // Two quotes are a value that is empty, not one still to come.
-        let empty = value.starts_with("\"\"") || value.starts_with("''");
+        // Two quotes are a value that is empty, not one still to come. A
+        // third opens a value that may start on the next line.
+        let empty = ["\"\"", "''"].iter().any(|pair| {
+            value
+                .strip_prefix(pair)
+                .is_some_and(|rest| !rest.starts_with(['"', '\'']))
+        });
         let bare =
             !empty && value.chars().nth(SHORTEST - 1).is_none() && !value.contains(token_char);
         let value = if bare {

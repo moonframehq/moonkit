@@ -140,6 +140,8 @@ fn secrets_are_refused() {
         ("pass", r#"word="""hunter22""""#),
         ("PASS", "WORD = '''hunter22'''"),
         ("pass", r#"word=""hunter22"""#),
+        ("PASS", "WORD=\"\"\"\nhunter22\n\"\"\""),
+        ("pass", "word=''' hunter22 '''"),
         ("-----BEGIN OPENSSH ", "PRIVATE KEY----- b3BlbnNz"),
     ] {
         let text = format!("{start}{rest}");
