@@ -1,0 +1,18 @@
+[package]
+description            = "What apps that remember things share: searching notes by word, by meaning or both, and which text is safe to keep"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonkit-memory"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
