@@ -1,10 +1,18 @@
 //! Credentials in text.
+//!
+//! Text is read for four things: a private key, a token its service marks, a
+//! password in an address, and a value given to a credential's name. The last
+//! is read as `name separator value`, once for each separator.
+//!
+//! Every read after a separator is bounded, so the check takes time that
+//! grows with the text, whatever the text holds.
 
 /// How a token starts, as the services that give them out write it, and the
 /// fewest characters that follow.
 const TOKENS: &[(&str, usize)] = &[
     ("AIza", 30),
     ("AKIA", 16),
+    ("ASIA", 16),
     ("eyJhbGciOi", 8),
     ("ghp_", 20),
     ("gho_", 20),
@@ -18,47 +26,87 @@ const TOKENS: &[(&str, usize)] = &[
     ("xoxp-", 10),
 ];
 
-/// How the name of a setting that holds a credential ends.
+/// How the name of a setting that holds a credential ends, in lowercase and
+/// with `_` for `-`.
 const NAMES: &[&str] = &[
     "password",
     "passwd",
     "api_key",
     "apikey",
     "secret_key",
+    "secretkey",
+    "secret_access_key",
     "access_token",
+    "accesstoken",
     "auth_token",
+    "authtoken",
     "client_secret",
+    "clientsecret",
+    "_token",
+    "_secret",
+];
+
+/// Values that are code or stand for one, in lowercase.
+const NOT_VALUES: &[&str] = &[
+    "bool",
+    "change_me",
+    "changeme",
+    "false",
+    "nil",
+    "none",
+    "null",
+    "option",
+    "optional",
+    "pass",
+    "read",
+    "redacted",
+    "required",
+    "str",
+    "string",
+    "token",
+    "true",
+    "undefined",
+    "write",
 ];
 
 /// The fewest characters of a credential after its name.
 const SHORTEST: usize = 4;
 
+/// The most characters of an unquoted value that are read.
+const LONGEST: usize = 128;
+
 /// Whether `text` seems to hold a credential: a private key, a token of a
-/// service that marks them, or a value after a name such as `DB_PASSWORD=`.
+/// service that marks them, a password in an address, or a value after a name
+/// such as `DB_PASSWORD=`, `"api_key":` or `--password`.
+///
+/// Code and templates are not values: `password: String`, `$PASSWORD`,
+/// `<your password>` and `read_password()`. Where the text may be code or
+/// prose, as in `password = secret` or `password: see below`, an unquoted
+/// value needs a digit or a symbol, or to end its line after a `:`.
 ///
 /// It is a backstop against keeping one by accident. A credential that looks
-/// like any other text goes unseen.
+/// like any other text, or like code, goes unseen.
 #[must_use]
 pub fn has_secret(text: &str) -> bool {
-    let lower = text.to_lowercase();
+    let lower = text.to_ascii_lowercase();
     if lower.contains("-----begin") && lower.contains("private key") {
         return true;
     }
-    if text.split(|c| !token_char(c)).any(token) {
-        return true;
-    }
-    let words: Vec<&str> = text.split_whitespace().collect();
-    words
-        .iter()
-        .enumerate()
-        .any(|(index, word)| assigned(word, words.get(index + 1..).unwrap_or_default()))
+    text.split(|c| !name_char(c)).any(token)
+        || in_address(text)
+        || after_word(text)
+        || assigned(text)
 }
 
-fn token_char(c: char) -> bool {
+fn name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
 }
 
-/// Whether `piece`, made of token characters, is a token.
+fn quote(c: char) -> bool {
+    matches!(c, '"' | '\'' | '`')
+}
+
+/// Whether `piece`, made of name characters, is a token.
 fn token(piece: &str) -> bool {
     TOKENS.iter().any(|(start, fewest)| {
         piece.len() >= start.len() + fewest
@@ -68,101 +116,211 @@ fn token(piece: &str) -> bool {
     })
 }
 
-/// Whether `word` gives a credential's name a value, in it or in the words
-/// `after` it, as `password: hunter22` and `PASSWORD = hunter22` do. A word
-/// may hold several fields, as compact JSON and the query of an address do.
-fn assigned(word: &str, after: &[&str]) -> bool {
-    let next = |index: usize| after.get(index).copied().unwrap_or_default();
-    let joined = word.match_indices(['=', ':']).any(|(at, mark)| {
-        // The name is checked before the value is read: a word may be a long
-        // run of separators, each with the rest of it as its value.
-        let (name, value) = word.split_at(at);
-        let value = value.get(mark.len()..).unwrap_or_default();
-        // A quote or bracket that closes what holds the field is no value.
-        if !named(name, mark == "=") {
-            return false;
+/// Whether `name` is that of a setting that holds a credential.
+fn credential(name: &str) -> bool {
+    // Every known end is shorter than this, so a long name costs no more.
+    let tail = name.len().saturating_sub(24);
+    let Some(tail) = name.get(tail..) else {
+        return false;
+    };
+    let tail = tail.to_ascii_lowercase().replace('-', "_");
+    tail == "secret" || NAMES.iter().any(|known| tail.ends_with(known))
+}
+
+/// Whether an address holds a password, as `postgres://user:pass@host` does.
+fn in_address(text: &str) -> bool {
+    text.split("://").skip(1).any(|rest| {
+        let end = |c: char| c.is_whitespace() || quote(c) || matches!(c, '/' | '?' | '#');
+        let authority = rest.split(end).next().unwrap_or_default();
+        authority
+            .rsplit_once('@')
+            .and_then(|(user, _)| user.split_once(':'))
+            // A backslash is that of a pattern that matches addresses.
+            .is_some_and(|(_, password)| !password.contains('\\') && literal(password))
+    })
+}
+
+/// Whether a word says that the next one is a credential: `--password` and
+/// `Bearer` do.
+fn after_word(text: &str) -> bool {
+    text.lines().any(|line| {
+        let mut words = line.split_whitespace().peekable();
+        while let Some(word) = words.next() {
+            let Some(next) = words.peek() else {
+                return false;
+            };
+            let flag = word
+                .trim_start_matches(quote)
+                .strip_prefix("--")
+                .is_some_and(credential);
+            let bearer = word
+                .trim_start_matches(quote)
+                .eq_ignore_ascii_case("bearer");
+            let value = bare(next);
+            let digit = value.chars().any(|c| c.is_ascii_digit());
+            if flag
+                && !next.starts_with('-')
+                && (digit || next.starts_with(quote))
+                && literal(value)
+            {
+                return true;
+            }
+            if bearer && digit && value.len() >= 16 && literal(value) {
+                return true;
+            }
         }
-        // Two quotes are a value that is empty, not one still to come. A
-        // third opens a value that may start on the next line.
-        let empty = ["\"\"", "''"].iter().any(|pair| {
-            value
-                .strip_prefix(pair)
-                .is_some_and(|rest| !rest.starts_with(['"', '\'']))
-        });
-        let bare =
-            !empty && value.chars().nth(SHORTEST - 1).is_none() && !value.contains(token_char);
-        let value = if bare {
-            next(0)
-        } else {
-            value
+        false
+    })
+}
+
+/// Whether some separator gives a credential's name a value.
+fn assigned(text: &str) -> bool {
+    let mut from = 0;
+    while let Some(found) = text.get(from..).and_then(|rest| rest.find(['=', ':'])) {
+        let at = from + found;
+        let (before, rest) = text.split_at(at);
+        let run = rest.len() - rest.trim_start_matches(['=', ':']).len();
+        // `==` compares and `::` is a path.
+        if rest.starts_with("==") || rest.starts_with("::") {
+            from = at + run;
+            continue;
+        }
+        let mark = [":=", "=>", "=", ":"]
+            .into_iter()
+            .find(|mark| rest.starts_with(mark))
+            .unwrap_or("=");
+        from = at + mark.len();
+        let Some(name) = name_before(before) else {
+            continue;
         };
-        long(value)
-    });
-    if joined {
+        // In a setting, the value is one whatever it looks like. Elsewhere it
+        // may be code or prose.
+        let tight = before.ends_with(|c: char| !c.is_whitespace());
+        let setting = mark == "=" && (tight || !name.contains(char::is_lowercase));
+        let after = rest.get(mark.len()..).unwrap_or_default();
+        if gives(after, setting, mark == ":") {
+            return true;
+        }
+    }
+    false
+}
+
+/// The credential's name that `before` ends with. Only space and a quote may
+/// follow it: `(API_KEY): the key` is prose.
+fn name_before(before: &str) -> Option<&str> {
+    let before = before.trim_end_matches([' ', '\t']);
+    let before = before.strip_suffix(quote).unwrap_or(before);
+    // As in JSON that is itself in a string.
+    let before = before.strip_suffix('\\').unwrap_or(before);
+    let start = before.trim_end_matches(name_char).len();
+    before.get(start..).filter(|name| credential(name))
+}
+
+/// Whether what follows a separator is a credential. A quoted one may start on
+/// a later line, an unquoted one may not.
+fn gives(after: &str, setting: bool, colon: bool) -> bool {
+    let same_line = after.trim_start_matches([' ', '\t']);
+    let later = same_line.trim_start();
+    let escaped = later
+        .strip_prefix('\\')
+        .filter(|rest| rest.starts_with(quote));
+    let later = escaped.unwrap_or(later);
+    if later.starts_with(quote) {
+        return quoted(later, setting);
+    }
+    if same_line.starts_with(['\r', '\n']) {
+        return false;
+    }
+    let closes = |at: usize| {
+        let next = same_line.get(at + 1..).and_then(|rest| rest.chars().next());
+        matches!(next, Some(')' | ',' | ']' | '}'))
+    };
+    let end = same_line
+        .char_indices()
+        .take(LONGEST)
+        // A comma before a quote starts the next field of an object, and a
+        // quote before a closer ends a string that holds the whole field.
+        .find(|&(at, c)| {
+            c.is_whitespace()
+                || c == '`'
+                || quote(c) && closes(at)
+                || c == ',' && same_line.get(at + 1..).is_some_and(|rest| rest.starts_with(quote))
+        })
+        .map(|(at, _)| at);
+    let cut = || {
+        same_line
+            .char_indices()
+            .nth(LONGEST)
+            .map_or(same_line.len(), |(at, _)| at)
+    };
+    let (word, rest) = same_line.split_at(end.unwrap_or_else(cut));
+    let value = bare(word);
+    if !literal(value) {
+        return false;
+    }
+    if setting {
         return true;
     }
-    // The separator stands apart. Code does that too, as in
-    // `password = read_password()`, so more has to say it is a credential.
-    let following = next(0);
-    let Some(mark) = following.chars().next().filter(|c| matches!(c, '=' | ':')) else {
-        return false;
-    };
-    let value = following.get(mark.len_utf8()..).unwrap_or_default();
-    // `==` compares.
-    if value.starts_with(mark) {
+    // A statement, as `has_password = !disabled;` is.
+    if word.ends_with(';') {
         return false;
     }
-    let value = if value.is_empty() {
-        next(1)
-    } else {
-        value
+    let marked = value
+        .chars()
+        .any(|c| c.is_ascii_digit() || !(c.is_alphabetic() || matches!(c, '_' | '.' | '-')));
+    // As a line of YAML does, and a sentence or a line of code does not.
+    let ends_line = || {
+        let rest = rest.trim_start_matches([' ', '\t']);
+        word == value
+            && !value.ends_with('.')
+            && (rest.is_empty() || rest.starts_with(['\r', '\n']))
     };
-    let quoted = value.starts_with(['"', '\'']);
-    let setting = !word.contains(char::is_lowercase);
-    let likely = quoted || mark == '=' && (setting || value.contains(|c: char| c.is_ascii_digit()));
-    likely && named(word, mark == '=') && long(value)
+    marked || colon && ends_line()
 }
 
-/// Whether what stands before a separator ends with a credential's name. More
-/// may come before the name in a setting, as in `db_password=` and
-/// `DB_PASSWORD:`, but not in code: `has_api_key: bool`.
-fn named(before: &str, equals: bool) -> bool {
-    // The field starts after the last mark that separates fields.
-    let name = before
-        .rsplit(['{', '}', ',', ';', '&', '?', '=', ':'])
-        .next()
-        .unwrap_or_default();
-    let setting = equals || !name.contains(char::is_lowercase);
-    // Only a quote may stand between them: `(API_KEY): the key` is prose.
-    let name = name
-        .trim_start_matches(|c| !token_char(c))
-        .trim_end_matches(['"', '\''])
-        .to_lowercase();
-    NAMES
-        .iter()
-        .any(|known| name == *known || setting && name.ends_with(known))
-}
-
-/// Whether `value` is long enough to be a credential. A quoted one, in one quote
-/// or several, ends at the first quote no backslash escapes, so what follows an
-/// empty one does not count. An unquoted one may hold any symbol.
-fn long(value: &str) -> bool {
-    let Some(quote @ ('"' | '\'')) = value.chars().next() else {
-        // Only what closes or separates the field around it is left out.
-        let value = value.trim_end_matches([',', ';', ')', ']', '}', '"', '\'']);
-        return value.chars().nth(SHORTEST - 1).is_some();
+/// Whether the quoted value at the start of `value` is a credential. It may be
+/// in one quote or several, and ends at the first no backslash escapes.
+fn quoted(value: &str, setting: bool) -> bool {
+    let Some(mark) = value.chars().next() else {
+        return false;
     };
-    let inside = value.trim_start_matches(quote);
+    let inside = value.trim_start_matches(mark);
+    let quotes = value.len() - inside.len();
     // Two quotes are an empty value when the field ends there.
-    let ends = inside.is_empty() || inside.starts_with([',', ';', ')', ']', '}', '&']);
-    if value.len() - inside.len() == 2 && ends {
+    let ends = |c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')' | ']' | '}' | '&');
+    if quotes == 2 && (inside.is_empty() || inside.starts_with(ends)) {
+        return false;
+    }
+    // One before a space closes the string that holds the name, as in
+    // `grep "TOKEN=" file`. Three open a value that may start on a later line.
+    if quotes == 1 && inside.starts_with([' ', '\t']) {
+        return false;
+    }
+    let inside = if quotes > 2 {
+        inside.trim_start()
+    } else {
+        inside
+    };
+    // Outside a setting, a phrase or a word of another script is what a
+    // program shows, as the label `"Enter password"` is.
+    let held = inside.split(mark).next().unwrap_or_default().trim_end();
+    if !setting
+        && (held.contains(' ') || !held.is_empty() && !held.contains(|c: char| c.is_ascii()))
+    {
+        return false;
+    }
+    // A value that is itself such a name says which setting, as in
+    // `accessToken = "access_token"`.
+    let held = inside.split(mark).next().unwrap_or_default();
+    let name = held.to_ascii_lowercase();
+    if placeholder(held) || NAMES.contains(&name.as_str()) && name != "password" {
         return false;
     }
     let mut chars = inside.chars();
     for _ in 0..SHORTEST {
         match chars.next() {
             None => return false,
-            Some(c) if c == quote => return false,
+            Some(c) if c == mark => return false,
             Some('\\') => {
                 chars.next();
             },
@@ -170,4 +328,59 @@ fn long(value: &str) -> bool {
         }
     }
     true
+}
+
+/// `word` without what closes or separates the field around it.
+fn bare(word: &str) -> &str {
+    let word = word.trim_start_matches(quote);
+    word.trim_end_matches(|c| quote(c) || matches!(c, ',' | ';' | ')' | ']' | '}'))
+}
+
+/// Whether the unquoted or unwrapped `value` is a credential, not code or
+/// something that stands for one.
+fn literal(value: &str) -> bool {
+    if value.chars().nth(SHORTEST - 1).is_none() || placeholder(value) || value.starts_with('&') {
+        return false;
+    }
+    // A call, a generic type, an index or a path.
+    let path =
+        value.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+    let named = value.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+    if named
+        && ["(", "<", "[", "::", "!("]
+            .iter()
+            .any(|s| path.starts_with(s))
+    {
+        return false;
+    }
+    // A keyword, or a variable or type named after what it holds.
+    let word = value.trim_end_matches(['?', '.', '|']).to_ascii_lowercase();
+    !(NOT_VALUES.contains(&word.as_str())
+        || word.ends_with("password")
+        || word.ends_with("string")
+        || credential(&word))
+}
+
+/// Whether `value` stands for one that is filled in elsewhere, or hides it.
+fn placeholder(value: &str) -> bool {
+    let start = value.get(..9).unwrap_or(value).to_ascii_lowercase();
+    if start.starts_with("your-") || start.starts_with("your_") || start == "[redacted" {
+        return true;
+    }
+    if value.ends_with("...") || value.ends_with('…') {
+        return true;
+    }
+    let mut chars = value.chars();
+    match (chars.next(), chars.next()) {
+        (Some('$'), Some(c)) => c.is_ascii_alphabetic() || matches!(c, '_' | '{' | '('),
+        (Some('<'), Some(c)) => c.is_ascii_alphabetic() || c == '|',
+        (Some('{'), Some(c)) => c == '{' || c.is_ascii_alphabetic(),
+        (Some('%'), Some(c)) => c.is_ascii_alphabetic(),
+        // As Swift fills in a string.
+        (Some('\\'), Some('(')) => true,
+        (Some(first @ ('*' | '.' | 'x' | '•')), _) => {
+            value.chars().take(SHORTEST).all(|c| c == first)
+        },
+        _ => value.starts_with('…'),
+    }
 }
