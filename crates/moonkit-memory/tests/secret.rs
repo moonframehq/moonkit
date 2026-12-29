@@ -40,6 +40,7 @@ fn secrets_are_refused() {
         ("PASS", "WORD=Summer(2024)"),
         ("PASS", "WORD=abc<1234"),
         ("PASS", "WORD=$Tr0ub4dor&3"),
+        ("PASS", "WORD=$P@ssw0rd"),
         ("pass", "word=MyStrongPassword"),
         ("pass", "word: \"correct horse battery\""),
         ("db_pass", "word: \"s3cret pass\""),
@@ -125,6 +126,10 @@ fn code_templates_and_prose_are_not_secrets() {
         // Templates.
         "PASSWORD=$DB_PASSWORD",
         "API_KEY=${API_KEY}",
+        "PASSWORD=$DB_PASSWORD-suffix",
+        r#"PASSWORD="$DB_PASSWORD/suffix""#,
+        "$password = $env:DB_PASSWORD",
+        "PASSWORD=$env:DB_PASSWORD",
         "password=<your password>",
         r#"password: "{{ vault.db }}""#,
         r#"api_key = "<your key>""#,

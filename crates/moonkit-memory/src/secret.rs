@@ -407,6 +407,23 @@ fn literal(value: &str) -> bool {
     !(variable || word.ends_with("string"))
 }
 
+/// Whether what follows a `$` names a variable: a whole name, or one in a
+/// single case before a path or a suffix, as in `$DB_PASSWORD-suffix` and
+/// `$env:DB_PASSWORD`. A password such as `$Tr0ub4dor&3` is neither.
+fn variable(after: &str) -> bool {
+    if !after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+        return false;
+    }
+    let rest = after.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    if rest.is_empty() {
+        return true;
+    }
+    let name = after.strip_suffix(rest).unwrap_or_default();
+    let one_case = !name.contains(|c: char| c.is_ascii_lowercase())
+        || name.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+    name.len() > 1 && one_case && rest.starts_with(['-', '/', '.', ':'])
+}
+
 /// Whether `value` stands for one that is filled in elsewhere, or hides it.
 fn placeholder(value: &str) -> bool {
     let start = value.get(..9).unwrap_or(value).to_ascii_lowercase();
@@ -419,10 +436,7 @@ fn placeholder(value: &str) -> bool {
     let mut chars = value.chars();
     match (chars.next(), chars.next()) {
         (Some('$'), Some('{' | '(')) => true,
-        (Some('$'), Some(c)) => {
-            (c.is_ascii_alphabetic() || c == '_')
-                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        },
+        (Some('$'), Some(_)) => value.get(1..).is_some_and(variable),
         (Some('<'), Some(c)) => c.is_ascii_alphabetic() || c == '|',
         (Some('{'), Some(c)) => c == '{' || c.is_ascii_alphabetic(),
         (Some('%'), Some(c)) => c.is_ascii_alphabetic(),
