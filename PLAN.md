@@ -24,6 +24,7 @@ at least two apps use it and their own copies are gone.
 | --- | --- | --- | --- | --- |
 | done | `moonkit-schedule` | When jobs run | Moonframe, Moltis | Moonframe, Moltis |
 | here, not adopted | `moonkit-tokens` | Tokens used, their price and totals | `sheprd-traces` | Sheprd, Simple |
+| here, not adopted | `moonkit-memory` | Searching notes, and which text is safe to keep | `sheprd-memory`, `moonframe-memories`, `moltis-memory` | all three |
 | started | `moonkit-page` | Reading a page, acting on it, and notes on it | Sheprd's annotations, Moltis's `browser` | all three |
 | 1 | `moonkit-machine` | The virtual machine protocol | `sheprd-machine-protocol` | Sheprd, Moltis |
 | 2 | `moonkit-voice` | Speech services as data: requests to send, answers to read | `moonframe-voice-core` | all three |
@@ -59,6 +60,22 @@ adopts it first and deletes its copy, then Simple, an app on Moonframe, uses it
 for its Metrics page. Reading the counts from an agent's log is not in it: that
 belongs to `moonkit-transcripts`. What a plan has left belongs to
 `moonkit-usage`.
+
+### Adopt `moonkit-memory`
+
+Only the rules that were written three times: FTS5 queries, the keywords of a
+prompt, joining rankings, the nearest embeddings, and what text to refuse.
+Databases, schemas and who may write stay in each app, which differ.
+
+- Sheprd deletes `safety.rs`, `recall.rs` and `words` in `store.rs`.
+- Moonframe deletes most of `words.rs`. `hidden` in `moonframe-packages` has
+  other uses and stays for now.
+- Moltis replaces `sanitize_fts5_query`, which drops the punctuation inside a
+  word and so misses `cargo-nextest`; `merge_rrf`, but not its merge by score;
+  and the scan that reads every embedding from SQLite for each search.
+
+`moonkit-page` has a list of hidden characters of its own. Give both one list
+once an app uses both.
 
 ### `moonkit-page`
 
@@ -129,8 +146,9 @@ circular dependency. Start with the part Moonframe uses:
 
 ## Not moving
 
-- **Memory.** Sheprd keeps notes per repository, Moonframe per person, and
-  Moltis searches documents by meaning. They share a name more than rules.
+- **Where memories are kept.** Sheprd keeps notes per repository, Moonframe
+  per person, and Moltis indexes documents. Their search and safety rules are
+  in `moonkit-memory`; their databases and approval rules stay.
 - **Projects, skills and accounts.** Each is shaped by its own app.
 - **Moltis's model providers.** Only Moltis runs models itself.
 - **Sheprd's relay, tunnel and remote control.** One app uses them.
