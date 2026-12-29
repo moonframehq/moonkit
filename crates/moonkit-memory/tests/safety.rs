@@ -132,6 +132,11 @@ fn secrets_are_refused() {
         (r#"{"a":1,"api_"#, r#"key":"abcd1234","b":2}"#),
         ("https://x.test/?user=bob&pass", "word=hunter22"),
         ("pass", "word=ab,cdefgh"),
+        ("pass", "word: Ab1!@#$%"),
+        ("pass", "word=p\u{e4}ssw\u{f6}rd"),
+        ("pass", "word=!@#$%^"),
+        ("pass", r#"word="a\"bcdefgh""#),
+        (r#"{"pass"#, r#"word":"a\"bcdefgh"}"#),
         ("-----BEGIN OPENSSH ", "PRIVATE KEY----- b3BlbnNz"),
     ] {
         let text = format!("{start}{rest}");

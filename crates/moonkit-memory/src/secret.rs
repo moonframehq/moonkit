@@ -131,16 +131,25 @@ fn named(before: &str, equals: bool) -> bool {
         .any(|known| name == *known || setting && name.ends_with(known))
 }
 
-/// Whether `value` is long enough to be a credential. A quoted one ends at its
-/// quote, so what follows an empty one does not count.
+/// Whether `value` is long enough to be a credential. A quoted one ends at the
+/// first quote no backslash escapes, so what follows an empty one does not
+/// count. An unquoted one may hold any symbol.
 fn long(value: &str) -> bool {
-    let value = match value.chars().next() {
-        Some(quote @ ('"' | '\'')) => value
-            .trim_start_matches(quote)
-            .split(quote)
-            .next()
-            .unwrap_or_default(),
-        _ => value.trim_end_matches(|c| !token_char(c)),
+    let mut chars = value.chars();
+    let Some(quote @ ('"' | '\'')) = chars.next() else {
+        // Only what closes or separates the field around it is left out.
+        let value = value.trim_end_matches([',', ';', ')', ']', '}', '"', '\'']);
+        return value.chars().count() >= SHORTEST;
     };
-    value.chars().count() >= SHORTEST
+    let mut length = 0;
+    while let Some(c) = chars.next() {
+        if c == quote {
+            break;
+        }
+        if c == '\\' {
+            chars.next();
+        }
+        length += 1;
+    }
+    length >= SHORTEST
 }
