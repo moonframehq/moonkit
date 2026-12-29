@@ -1,0 +1,17 @@
+[package]
+description            = "Daytona sandbox lifecycle requests and response decoding without I/O"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonkit-daytona"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace      = true
+serde_json.workspace = true
+thiserror.workspace  = true

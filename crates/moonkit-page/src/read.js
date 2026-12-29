@@ -2,6 +2,7 @@
 // elements are kept here, not marked in the page, so nothing on it changes.
 (function (fields, snapshot, token, most, longest) {
   "use strict";
+  var dom = fields.dom;
   var usable = [
     "a[href]", "button", "input:not([type=hidden])", "select", "textarea", "summary",
     "[contenteditable]:not([contenteditable=false])", "[onclick]", "[tabindex]:not([tabindex^='-'])",
@@ -28,43 +29,45 @@
   var found = [];
   var shadows = [];
   var visit = function (root) {
-    root.querySelectorAll("*").forEach(function (element) {
-      if (element.matches(usable)) found.push(element);
+    dom.call(root, "querySelectorAll", "*").forEach(function (element) {
+      if (dom.call(element, "matches", usable)) found.push(element);
       // Remembered even when it is not listed, for when the page shows it.
-      if (element.type === "password") fields.secret(element);
-      if (!element.shadowRoot) return;
+      if (dom.get(element, "type") === "password") fields.secret(element);
+      var inside = dom.get(element, "shadowRoot");
+      if (!inside) return;
       shadows.push(element);
-      visit(element.shadowRoot);
+      visit(inside);
     });
   };
   visit(document);
 
   var shown = function (element) {
-    var rect = element.getBoundingClientRect();
+    var rect = dom.call(element, "getBoundingClientRect");
     if (rect.width < 1 || rect.height < 1) return null;
     // In a closed `details`, it has a size and is not drawn.
-    if (element.checkVisibility && !element.checkVisibility()) return null;
+    if (dom.get(element, "checkVisibility") && !dom.call(element, "checkVisibility")) return null;
     var style = getComputedStyle(element);
-    return style.visibility === "visible" && style.display !== "none" && !element.closest("[inert]") ? rect : null;
+    return style.visibility === "visible" && style.display !== "none" && !dom.call(element, "closest", "[inert]") ? rect : null;
   };
   var inView = function (rect) {
     return rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
   };
   var roleOf = function (element) {
-    var role = (element.getAttribute("role") || "").trim().split(/\s+/)[0];
+    var role = (dom.call(element, "getAttribute", "role") || "").trim().split(/\s+/)[0];
     if (role) return role;
-    var tag = element.localName;
+    var tag = dom.get(element, "localName");
     if (tag === "input") return inputs[element.type] || "textbox";
-    if (element.isContentEditable) return "textbox";
+    if (dom.get(element, "isContentEditable")) return "textbox";
     return roles[tag] || tag;
   };
   var nameOf = function (element) {
-    var button = element.localName === "input" && inputs[element.type] === "button" ? element.value : "";
-    var field = /^(input|select|textarea)$/.test(element.localName) || element.isContentEditable;
-    var picture = element.querySelector("img[alt], svg title");
+    var tag = dom.get(element, "localName");
+    var button = tag === "input" && inputs[element.type] === "button" ? element.value : "";
+    var field = /^(input|select|textarea)$/.test(tag) || dom.get(element, "isContentEditable");
+    var picture = dom.call(element, "querySelector", "img[alt], svg title");
     var names = [
-      fields.named(element), element.getAttribute("aria-label"), fields.labelled(element), button, field ? "" : element.innerText, element.placeholder,
-      element.title, element.alt, picture && (picture.alt || picture.textContent), element.getAttribute("name"),
+      fields.named(element), dom.call(element, "getAttribute", "aria-label"), fields.labelled(element), button, field ? "" : dom.get(element, "innerText"), dom.get(element, "placeholder"),
+      dom.get(element, "title"), dom.get(element, "alt"), picture && (picture.alt || picture.textContent), dom.call(element, "getAttribute", "name"),
     ];
     for (var index = 0; index < names.length; index += 1) {
       if (names[index] && names[index].trim()) return cut(names[index].trim(), 400);
@@ -72,19 +75,20 @@
     return "";
   };
   // innerText leaves out shadow roots.
-  var text = document.body ? document.body.innerText : "";
+  var body = dom.get(document, "body");
+  var text = body ? dom.get(body, "innerText") : "";
   shadows.forEach(function (host) {
     if (text.length > longest || !fields.drawn(host)) return;
-    text += "\n" + Array.from(host.shadowRoot.childNodes).map(function (one) { return fields.textIn(one); }).join("\n");
+    text += "\n" + Array.from(dom.get(host, "shadowRoot").childNodes).map(function (one) { return fields.textIn(one); }).join("\n");
   });
   // A secret is never read, only that there is one.
   var valueOf = function (element) {
-    var tag = element.localName;
+    var tag = dom.get(element, "localName");
     if (tag === "select") {
       if (fields.secret(element)) return element.value ? "secret" : null;
       return { shown: cut(Array.from(element.selectedOptions).map(function (one) { return one.label; }).join(", "), 400) };
     }
-    if (element.isContentEditable) return { shown: cut(element.innerText, 400) };
+    if (dom.get(element, "isContentEditable")) return { shown: cut(dom.get(element, "innerText"), 400) };
     if (tag !== "textarea" && !(tag === "input" && !/^(button|checkbox|radio)$/.test(inputs[element.type]))) return null;
     if (!element.value) return null;
     if (fields.secret(element)) return "secret";
@@ -92,7 +96,7 @@
   };
   var checkedOf = function (element) {
     if (element.type === "checkbox" || element.type === "radio") return element.checked;
-    var said = element.getAttribute("aria-checked") || element.getAttribute("aria-selected");
+    var said = dom.call(element, "getAttribute", "aria-checked") || dom.call(element, "getAttribute", "aria-selected");
     return said === "true" ? true : said === "false" ? false : null;
   };
 
@@ -109,9 +113,10 @@
   }
   window.__moonkitPage = { snapshot: snapshot, token: token, elements: kept.map(function (one) { return one.element; }) };
 
-  var page = document.scrollingElement || document.documentElement;
+  var page = dom.get(document, "scrollingElement") || dom.get(document, "documentElement");
   return json({
-    title: cut(document.title, 1000),
+    now: Date.now(),
+    title: cut(dom.get(document, "title"), 1000),
     url: cut(location.href, 8000),
     text: cut(text, longest),
     elements: kept.map(function (one, index) {
@@ -122,7 +127,7 @@
         name: nameOf(one.element),
         value: valueOf(one.element),
         checked: checkedOf(one.element),
-        disabled: one.element.matches(":disabled") || one.element.getAttribute("aria-disabled") === "true",
+        disabled: dom.call(one.element, "matches", ":disabled") || dom.call(one.element, "getAttribute", "aria-disabled") === "true",
         in_view: one.near,
         rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
       };

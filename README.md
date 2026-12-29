@@ -9,10 +9,19 @@ Moonframe to use them.
 | Crate | What it does |
 | --- | --- |
 | [`moonkit-agent-talk`](crates/moonkit-agent-talk) | What coding agents, their sub-agents and you say to each other, read from Claude Code's and Codex's logs, and a clock to replay it |
+| [`moonkit-agents`](crates/moonkit-agents) | Coding agent names, aliases, launch and sign-in commands, and pinned install recipes for each platform |
+| [`moonkit-daytona`](crates/moonkit-daytona) | Daytona sandbox requests, replies and readiness for blocking and async clients |
+| [`moonkit-exec`](crates/moonkit-exec) | Remote commands for paired nodes and Simple Worker, with argument, environment and timeout checks and replies |
+| [`moonkit-host`](crates/moonkit-host) | Finding installed programs for desktop apps, services and SSH sessions using each caller's search order |
+| [`moonkit-luau`](crates/moonkit-luau) | The sandboxed Luau state scripts run in: safe libraries, memory and instruction limits, frozen globals |
+| [`moonkit-machine`](crates/moonkit-machine) | Talking to a virtual machine's guest agent, from checking permissions to running commands and sharing its screen |
+| [`moonkit-memory`](crates/moonkit-memory) | Finding notes again by word, by meaning or both, and which text is safe to keep and show to an agent |
 | [`moonkit-page`](crates/moonkit-page) | A web page a person and an agent share: reading it as numbered elements, acting on them, and notes on it, for any web engine |
 | [`moonkit-schedule`](crates/moonkit-schedule) | When jobs run: triggers, next-run times, job states, and blocking and async `Store` traits |
+| [`moonkit-sqlite`](crates/moonkit-sqlite) | Retry timing and checkpoint results for SQLite write-ahead logs, with optional WAL setup and checkpoint operations |
 | [`moonkit-time`](crates/moonkit-time) | The time type the other crates share and export again |
 | [`moonkit-tokens`](crates/moonkit-tokens) | The tokens agents used and what they would cost at API prices, added up by day, agent, model, project and session |
+| [`moonkit-voice`](crates/moonkit-voice) | Preparing text to read aloud, resampling PCM, detecting utterances and reading and writing WAV audio |
 | [`moonkit-workflow`](crates/moonkit-workflow) | Workflows of steps and links, checked before they run; where a run stands and what to do next; and a sandbox for the code steps agents write |
 
 [PLAN.md](PLAN.md) lists the crates to move here next, and in what order.
