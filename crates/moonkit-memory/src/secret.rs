@@ -173,16 +173,30 @@ fn after_word(text: &str) -> bool {
     })
 }
 
+/// What a name and its separator are part of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// `PASSWORD=`, as a shell or a `.env` file sets one. Its value is never
+    /// code.
+    Variable,
+    /// `password=`, which code writes too.
+    Setting,
+    /// `password:`, of YAML, JSON, prose or code.
+    Field,
+    /// `password =`, `:=` or `=>`, which is code or prose.
+    Code,
+}
+
 /// Whether some separator gives a credential's name a value.
 fn assigned(text: &str) -> bool {
     let mut from = 0;
     while let Some(found) = text.get(from..).and_then(|rest| rest.find(['=', ':'])) {
         let at = from + found;
         let (before, rest) = text.split_at(at);
-        let run = rest.len() - rest.trim_start_matches(['=', ':']).len();
-        // `==` compares and `::` is a path.
+        // `==` compares and `::` is a path. Only here is a whole run measured,
+        // as all of it is skipped.
         if rest.starts_with("==") || rest.starts_with("::") {
-            from = at + run;
+            from = at + rest.len() - rest.trim_start_matches(['=', ':']).len();
             continue;
         }
         let mark = [":=", "=>", "=", ":"]
@@ -196,9 +210,15 @@ fn assigned(text: &str) -> bool {
         // In a setting, the value is one whatever it looks like. Elsewhere it
         // may be code or prose.
         let tight = before.ends_with(|c: char| !c.is_whitespace());
-        let setting = mark == "=" && (tight || !name.contains(char::is_lowercase));
+        let capitals = !name.contains(char::is_lowercase);
+        let kind = match mark {
+            "=" if capitals => Kind::Variable,
+            "=" if tight => Kind::Setting,
+            ":" => Kind::Field,
+            _ => Kind::Code,
+        };
         let after = rest.get(mark.len()..).unwrap_or_default();
-        if gives(after, setting, mark == ":") {
+        if gives(after, name, kind) {
             return true;
         }
     }
@@ -218,7 +238,8 @@ fn name_before(before: &str) -> Option<&str> {
 
 /// Whether what follows a separator is a credential. A quoted one may start on
 /// a later line, an unquoted one may not.
-fn gives(after: &str, setting: bool, colon: bool) -> bool {
+fn gives(after: &str, name: &str, kind: Kind) -> bool {
+    let setting = matches!(kind, Kind::Variable | Kind::Setting);
     let same_line = after.trim_start_matches([' ', '\t']);
     let later = same_line.trim_start();
     let escaped = later
@@ -226,26 +247,24 @@ fn gives(after: &str, setting: bool, colon: bool) -> bool {
         .filter(|rest| rest.starts_with(quote));
     let later = escaped.unwrap_or(later);
     if later.starts_with(quote) {
-        return quoted(later, setting);
+        return quoted(later, setting, name);
     }
     if same_line.starts_with(['\r', '\n']) {
         return false;
     }
-    let closes = |at: usize| {
-        let next = same_line.get(at + 1..).and_then(|rest| rest.chars().next());
-        matches!(next, Some(')' | ',' | ']' | '}'))
+    let after_at = |at: usize| same_line.get(at + 1..).and_then(|rest| rest.chars().next());
+    // A comma before a quote starts the next field of an object, and a quote
+    // before a closer ends a string that holds the whole field.
+    let ends = |(at, c): (usize, char)| match c {
+        ',' => after_at(at).is_some_and(quote),
+        '`' => true,
+        '"' | '\'' => matches!(after_at(at), Some(')' | ',' | ']' | '}')),
+        _ => c.is_whitespace(),
     };
     let end = same_line
         .char_indices()
         .take(LONGEST)
-        // A comma before a quote starts the next field of an object, and a
-        // quote before a closer ends a string that holds the whole field.
-        .find(|&(at, c)| {
-            c.is_whitespace()
-                || c == '`'
-                || quote(c) && closes(at)
-                || c == ',' && same_line.get(at + 1..).is_some_and(|rest| rest.starts_with(quote))
-        })
+        .find(|&found| ends(found))
         .map(|(at, _)| at);
     let cut = || {
         same_line
@@ -255,7 +274,11 @@ fn gives(after: &str, setting: bool, colon: bool) -> bool {
     };
     let (word, rest) = same_line.split_at(end.unwrap_or_else(cut));
     let value = bare(word);
-    if !literal(value) {
+    let given = match kind {
+        Kind::Variable => filled(value),
+        Kind::Setting | Kind::Field | Kind::Code => literal(value),
+    };
+    if !given {
         return false;
     }
     if setting {
@@ -275,12 +298,12 @@ fn gives(after: &str, setting: bool, colon: bool) -> bool {
             && !value.ends_with('.')
             && (rest.is_empty() || rest.starts_with(['\r', '\n']))
     };
-    marked || colon && ends_line()
+    marked || kind == Kind::Field && ends_line()
 }
 
 /// Whether the quoted value at the start of `value` is a credential. It may be
 /// in one quote or several, and ends at the first no backslash escapes.
-fn quoted(value: &str, setting: bool) -> bool {
+fn quoted(value: &str, setting: bool, name: &str) -> bool {
     let Some(mark) = value.chars().next() else {
         return false;
     };
@@ -301,19 +324,21 @@ fn quoted(value: &str, setting: bool) -> bool {
     } else {
         inside
     };
-    // Outside a setting, a phrase or a word of another script is what a
-    // program shows, as the label `"Enter password"` is.
+    // Outside a setting, words without a digit may be what a program shows, as
+    // `enterPassword: "Enter password"` is. Not after a bare name such as
+    // `password`, unless they are in another script.
     let held = inside.split(mark).next().unwrap_or_default().trim_end();
-    if !setting
-        && (held.contains(' ') || !held.is_empty() && !held.contains(|c: char| c.is_ascii()))
-    {
+    let words = held.contains(' ') && !held.contains(|c: char| c.is_ascii_digit());
+    let other_script = !held.is_empty() && !held.contains(|c: char| c.is_ascii());
+    let exact = NAMES.contains(&name.to_ascii_lowercase().replace('-', "_").as_str());
+    if !setting && (other_script || words && (!exact || !held.is_ascii())) {
         return false;
     }
     // A value that is itself such a name says which setting, as in
     // `accessToken = "access_token"`.
     let held = inside.split(mark).next().unwrap_or_default();
-    let name = held.to_ascii_lowercase();
-    if placeholder(held) || NAMES.contains(&name.as_str()) && name != "password" {
+    let own = held.to_ascii_lowercase();
+    if placeholder(held) || NAMES.contains(&own.as_str()) && own != "password" {
         return false;
     }
     let mut chars = inside.chars();
@@ -336,10 +361,23 @@ fn bare(word: &str) -> &str {
     word.trim_end_matches(|c| quote(c) || matches!(c, ',' | ';' | ')' | ']' | '}'))
 }
 
-/// Whether the unquoted or unwrapped `value` is a credential, not code or
-/// something that stands for one.
+/// Whether the unquoted `value` is given: long enough, and nothing that
+/// stands for another.
+fn filled(value: &str) -> bool {
+    value.chars().nth(SHORTEST - 1).is_some()
+        && !placeholder(value)
+        && !NOT_VALUES.contains(&keyword(value).as_str())
+}
+
+/// `value` as a keyword or a name is compared.
+fn keyword(value: &str) -> String {
+    value.trim_end_matches(['?', '.', '|']).to_ascii_lowercase()
+}
+
+/// Whether the unquoted or unwrapped `value` is a credential where it could be
+/// code.
 fn literal(value: &str) -> bool {
-    if value.chars().nth(SHORTEST - 1).is_none() || placeholder(value) || value.starts_with('&') {
+    if !filled(value) || value.starts_with('&') {
         return false;
     }
     // A call, a generic type, an index or a path.
@@ -353,12 +391,13 @@ fn literal(value: &str) -> bool {
     {
         return false;
     }
-    // A keyword, or a variable or type named after what it holds.
-    let word = value.trim_end_matches(['?', '.', '|']).to_ascii_lowercase();
-    !(NOT_VALUES.contains(&word.as_str())
-        || word.ends_with("password")
-        || word.ends_with("string")
-        || credential(&word))
+    // A variable named after what it holds, as `user.password`, or such a
+    // type, as `SecretString`.
+    let word = keyword(value);
+    let variable = value.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && !value.contains(|c: char| c.is_ascii_digit())
+        && (word.ends_with("password") || credential(&word));
+    !(variable || word.ends_with("string"))
 }
 
 /// Whether `value` stands for one that is filled in elsewhere, or hides it.
@@ -372,7 +411,11 @@ fn placeholder(value: &str) -> bool {
     }
     let mut chars = value.chars();
     match (chars.next(), chars.next()) {
-        (Some('$'), Some(c)) => c.is_ascii_alphabetic() || matches!(c, '_' | '{' | '('),
+        (Some('$'), Some('{' | '(')) => true,
+        (Some('$'), Some(c)) => {
+            (c.is_ascii_alphabetic() || c == '_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        },
         (Some('<'), Some(c)) => c.is_ascii_alphabetic() || c == '|',
         (Some('{'), Some(c)) => c == '{' || c.is_ascii_alphabetic(),
         (Some('%'), Some(c)) => c.is_ascii_alphabetic(),

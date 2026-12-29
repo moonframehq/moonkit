@@ -67,6 +67,13 @@ pub fn check(text: &str, tags: &[&str]) -> Result<(), Unsafe> {
     Ok(())
 }
 
+/// Whether `after` a tag's name comes the rest of a tag, up to its `>` on the
+/// same line, rather than the rest of a comparison.
+fn closes(after: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || " \t-_=/:.\"'".contains(c);
+    after.trim_start_matches(part).starts_with('>')
+}
+
 /// Whether the lowercase `text` opens or closes one of [`TAGS`] or `tags`.
 /// The whole name must be there, so `<systemtime>` is not `<system>`, while
 /// `<system-reminder>` and `<memory_limit>` still pass for a prompt's own.
@@ -83,7 +90,7 @@ fn tagged(text: &str, tags: &[&str]) -> bool {
             if tag.is_empty() || after.starts_with(char::is_alphanumeric) {
                 return false;
             }
-            !spaced || after.trim_start().starts_with(['>', '/'])
+            !spaced || closes(after)
         })
     })
 }

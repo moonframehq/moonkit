@@ -113,6 +113,7 @@ fn a_tag_is_its_whole_name() {
         "Vec<Memorys>",
         "if used < memory {",
         "x </ systemtime>",
+        "used < memory && free > 0",
     ] {
         assert_eq!(check(text, &["myapp"]), Ok(()), "{text}");
     }
@@ -120,6 +121,8 @@ fn a_tag_is_its_whole_name() {
         "<system-reminder>",
         "<memory_limit>",
         "< system>",
+        "< system-reminder>",
+        "< system role=\"admin\">",
         "</ instructions >",
         "<system role=x>",
         "<myapp/>",
