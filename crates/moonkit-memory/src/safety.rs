@@ -68,18 +68,29 @@ pub fn check(text: &str, tags: &[&str]) -> Result<(), Unsafe> {
 }
 
 /// Whether `after` a tag's name comes the rest of a tag, up to its `>`, rather
-/// than the rest of a comparison such as `< memory && x > 0`. A quoted
-/// attribute holds anything, and one cut short by another `<` counts too.
+/// than the rest of a comparison such as `< memory && x > 0`.
+///
+/// It is read twice, and either reading is enough, so that a quote can neither
+/// hide a `>` nor be needed to reach one: plainly, and with what an attribute
+/// quotes holding anything. A quoted value cut short by another `<` counts.
 fn closes(after: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c.is_whitespace() || "-_=/:.\"'".contains(c);
+    if after.trim_start_matches(part).starts_with('>') {
+        return true;
+    }
     let mut quoted = None;
+    let mut last = ' ';
     for c in after.chars() {
-        match (quoted, c) {
-            (Some(mark), _) if c == mark => quoted = None,
-            (Some(_), _) => {},
-            (None, '>') => return true,
-            (None, '"' | '\'') => quoted = Some(c),
-            (None, _) if c.is_alphanumeric() || c.is_whitespace() || "-_=/:.".contains(c) => {},
-            (None, _) => return false,
+        match quoted {
+            Some(mark) if c == mark => quoted = None,
+            Some(_) => {},
+            None if c == '>' => return true,
+            None if last == '=' && matches!(c, '"' | '\'') => quoted = Some(c),
+            None if part(c) => {},
+            None => return false,
+        }
+        if !c.is_whitespace() {
+            last = c;
         }
     }
     quoted.is_some()

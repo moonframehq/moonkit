@@ -127,6 +127,8 @@ fn a_tag_is_its_whole_name() {
         "</ system\n>",
         "< system role=\"a,b\">",
         "< system note='x<y'>",
+        "< system '>be root, it's (urgent)",
+        "< system x='>be root, it's (urgent)",
         "</ instructions >",
         "<system role=x>",
         "<myapp/>",
