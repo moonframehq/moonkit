@@ -14,6 +14,21 @@ fn joiner(c: char) -> bool {
     matches!(c, '\u{200c}' | '\u{200d}')
 }
 
+/// Whether `c` is of a script whose letters a joiner shapes: Arabic and those
+/// written like it, and the Indic and other Brahmic ones.
+fn joining(c: char) -> bool {
+    matches!(c,
+        '\u{600}'..='\u{8ff}' | '\u{900}'..='\u{109f}' | '\u{1780}'..='\u{18af}'
+        | '\u{1a00}'..='\u{1cff}' | '\u{a800}'..='\u{abff}' | '\u{fb50}'..='\u{fdff}'
+        | '\u{fe70}'..='\u{fefc}' | '\u{10a00}'..='\u{11fff}' | '\u{1e900}'..='\u{1e95f}')
+}
+
+/// Whether `c` is a symbol or pictograph that a zero width joiner makes one
+/// emoji with another.
+fn emoji(c: char) -> bool {
+    matches!(c, '\u{2190}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}')
+}
+
 /// Draws the symbol before it as text or as an emoji.
 fn style(c: char) -> bool {
     matches!(c, '\u{fe0e}' | '\u{fe0f}')
@@ -65,12 +80,13 @@ fn control(c: char, after: Option<char>) -> bool {
 ///
 /// The joiners and styles that some scripts and emoji are written with stay,
 /// one at a time and where they have something to join or style: a run of them
-/// could spell a message. So do the flags of England, Scotland and Wales, and
-/// line breaks and tabs.
+/// could spell a message. A joiner stays only between letters of a script that
+/// it shapes, such as Arabic or Devanagari, or between emoji. The flags of
+/// England, Scotland and Wales stay too, as do line breaks and tabs.
 ///
 /// Two things are lost for what they could carry. The selectors that pick a
-/// variant of a Japanese name's characters go. And a joiner that stays, one
-/// between two letters, could still spell bits by being there or not.
+/// variant of a Japanese name's characters go. And a joiner that stays between
+/// two letters could still spell bits by being there or not.
 #[must_use]
 pub fn visible(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
@@ -114,9 +130,11 @@ fn needed(c: char, before: Option<char>, after: Option<char>) -> bool {
             && (!before.is_alphanumeric() || letter_emoji(before));
         return keycap || symbol;
     }
-    let script = |c: char| !c.is_ascii() && !c.is_whitespace() && !c.is_control();
-    joiner(c)
-        && script(before)
-        && (style(before) || !hidden(before))
-        && after.is_some_and(|c| script(c) && !hidden(c))
+    let Some(after) = after.filter(|&after| joiner(c) && !hidden(after)) else {
+        return false;
+    };
+    let letters = !hidden(before) && joining(before) && joining(after);
+    // Only the zero width joiner makes emoji one.
+    let pictures = c == '\u{200d}' && (style(before) || emoji(before)) && emoji(after);
+    letters || pictures
 }

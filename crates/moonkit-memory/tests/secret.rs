@@ -194,3 +194,17 @@ fn a_long_run_of_separators_is_checked_in_one_pass() {
         let _ = has_secret(&text);
     }
 }
+
+#[test]
+fn a_short_token_is_refused_but_words_after_sk_are_not() {
+    // Split, so that no scanner takes them for real ones.
+    for (start, rest) in [
+        ("sk", "-abc1efghijkl"),
+        ("ghp", "_abc1efghijkl"),
+        ("glpat", "-abc1efghijkl"),
+    ] {
+        let text = format!("{start}{rest}");
+        assert!(has_secret(&text), "{text}");
+    }
+    assert!(!has_secret("sk-learn-compatible"));
+}

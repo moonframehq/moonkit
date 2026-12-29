@@ -14,13 +14,13 @@ const TOKENS: &[(&str, usize)] = &[
     ("AKIA", 16),
     ("ASIA", 16),
     ("eyJhbGciOi", 8),
-    ("ghp_", 20),
-    ("gho_", 20),
-    ("ghs_", 20),
-    ("ghu_", 20),
-    ("github_pat_", 20),
-    ("glpat-", 16),
-    ("sk-", 20),
+    ("ghp_", 12),
+    ("gho_", 12),
+    ("ghs_", 12),
+    ("ghu_", 12),
+    ("github_pat_", 12),
+    ("glpat-", 12),
+    ("sk-", 12),
     ("sk_live_", 12),
     ("xoxb-", 10),
     ("xoxp-", 10),
@@ -72,6 +72,10 @@ const NOT_VALUES: &[&str] = &[
 /// The fewest characters of a credential after its name.
 const SHORTEST: usize = 4;
 
+/// The fewest characters after `sk-` that make a token without a digit, as
+/// words follow it too: `sk-learn-compatible`.
+const WORDLESS: usize = 20;
+
 /// The most characters of an unquoted value that are read.
 const LONGEST: usize = 128;
 
@@ -109,10 +113,14 @@ fn quote(c: char) -> bool {
 /// Whether `piece`, made of name characters, is a token.
 fn token(piece: &str) -> bool {
     TOKENS.iter().any(|(start, fewest)| {
-        piece.len() >= start.len() + fewest
-            && piece
-                .get(..start.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(start))
+        let Some((head, rest)) = piece.split_at_checked(start.len()) else {
+            return false;
+        };
+        head.eq_ignore_ascii_case(start)
+            && rest.len() >= *fewest
+            && (*start != "sk-"
+                || rest.len() >= WORDLESS
+                || rest.contains(|c: char| c.is_ascii_digit()))
     })
 }
 
