@@ -41,7 +41,7 @@
 //! let mut reader = Reader::default();
 //! let call = reader.read();
 //! // Run `call.script()` in the page, which answers with a string.
-//! let answer = r#"{"title":"Crumb","url":"http://localhost:3000/","text":"Hello",
+//! let answer = r#"{"now":1767225600000,"title":"Crumb","url":"http://localhost:3000/","text":"Hello",
 //!     "elements":[{"number":1,"role":"button","name":"Sign up","in_view":true,
 //!                  "rect":{"x":1,"y":2,"width":90,"height":30}}],
 //!     "omitted":0,"viewport":{"width":800,"height":600},
@@ -65,6 +65,8 @@ mod page;
 pub mod picker;
 mod prompt;
 mod read;
+mod script;
+mod watch;
 
 pub use {
     act::{Action, Key, Outcome, Refusal, scroll_by},

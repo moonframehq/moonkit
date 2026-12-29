@@ -11,6 +11,7 @@ pub enum Error {
     /// The page closed, or went to another address, before it answered.
     #[error("the page is gone")]
     Gone,
+    /// What was asked of it may still have been done.
     #[error("the page did not answer in time")]
     TimedOut,
     #[error("this web engine cannot do that")]

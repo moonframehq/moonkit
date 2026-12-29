@@ -12,6 +12,10 @@ pub type Done<T> = Box<dyn FnOnce(Result<T>)>;
 ///   call: with [`Error::Gone`](crate::Error::Gone) when the page closes or goes to another address
 ///   first, and [`Error::TimedOut`](crate::Error::TimedOut) when it never answers.
 ///
+/// One that gives up on a page waits longer than
+/// [`Action::LIMIT`](crate::Action::LIMIT): a script it gave up on still runs once
+/// the page is free, and an action then refuses.
+///
 /// It is for a page on a thread of its own rules, such as a window's main
 /// thread. An async driver needs no trait: it runs [`Call::script`] itself.
 pub trait Page {

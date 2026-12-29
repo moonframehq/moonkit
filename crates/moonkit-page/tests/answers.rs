@@ -13,7 +13,7 @@ use {
 
 fn answer(elements: serde_json::Value, text: &str) -> String {
     json!({
-        "title": "Crumb", "url": "http://localhost:3000/", "text": text, "elements": elements,
+        "now": 0, "title": "Crumb", "url": "http://localhost:3000/", "text": text, "elements": elements,
         "omitted": 0, "viewport": { "width": 800, "height": 600 }, "scroll": { "x": 0, "y": 0 },
         "size": { "width": 800, "height": 1200 },
     })
@@ -129,7 +129,7 @@ fn text_to_fill_in_arrives_as_data() {
     let call = Action::Fill { text: text.clone() }.on(&Reader::default(), id);
     let (_, arguments) = call.script().rsplit_once("\", 1, ").unwrap();
     let action: serde_json::Value =
-        serde_json::from_str(arguments.strip_suffix(')').unwrap()).unwrap();
+        serde_json::from_str(arguments.rsplit_once(", ").unwrap().0).unwrap();
     assert_eq!(action, json!({ "kind": "fill", "text": text }));
 }
 
@@ -142,6 +142,37 @@ fn a_refusal_says_why() {
         .unwrap();
     let by = "dialog Cookies".to_owned();
     assert_eq!(outcome, Outcome::Refused(Refusal::Covered { by }));
+}
+
+#[test]
+fn nothing_is_done_twice_after_an_answer_that_never_came() {
+    let mut reader = Reader::default();
+    let read = |reader: &mut Reader| reader.read().read(&answer(json!([]), "Pay")).unwrap();
+    let done = r#"{"done":{"x":0,"y":0,"width":1,"height":1}}"#;
+    let pay: ElementId = "s1e1".parse().unwrap();
+    read(&mut reader);
+    // Several can be asked for at once, and one that was heard leaves no doubt.
+    let (first, second) = (
+        Action::Click.on(&reader, pay),
+        Action::Click.on(&reader, pay),
+    );
+    first.read(done).unwrap();
+    second.read(done).unwrap();
+    drop(Action::Locate.on(&reader, pay));
+    assert!(Action::Click.on(&reader, pay).script().contains("click"));
+
+    // That one was dropped, as when the page does not answer in time.
+    let again = Action::Click.on(&reader, pay);
+    assert_eq!(again.script(), r#"'{"refused":{"why":"unsure"}}'"#);
+    let refused = again.read(r#"{"refused":{"why":"unsure"}}"#).unwrap();
+    assert_eq!(refused, Outcome::Refused(Refusal::Unsure));
+
+    // An answer that cannot be read says nothing either.
+    read(&mut reader);
+    let pay: ElementId = "s2e1".parse().unwrap();
+    assert!(Action::Click.on(&reader, pay).read("?").is_err());
+    let again = Action::Click.on(&reader, pay);
+    assert_eq!(again.script(), r#"'{"refused":{"why":"unsure"}}'"#);
 }
 
 #[test]
