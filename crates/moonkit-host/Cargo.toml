@@ -1,0 +1,18 @@
+[package]
+description            = "Program discovery for desktop, service and SSH launches"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonkit-host"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+
+[dependencies]
+thiserror.workspace = true

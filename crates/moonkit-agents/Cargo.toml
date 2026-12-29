@@ -1,0 +1,22 @@
+[package]
+description            = "Coding agent identities, launch commands and pinned install recipes"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonkit-agents"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
