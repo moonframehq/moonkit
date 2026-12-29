@@ -190,6 +190,34 @@ fn streamed(answer: &str) -> String {
 }
 
 #[test]
+fn forced_cuts_keep_markdown_labels_and_hide_targets() {
+    let words = "word ".repeat(125);
+    let path = "private/".repeat(100);
+    for (answer, expected) in [
+        (
+            format!("[{words}](guide.md) Done."),
+            format!("{} Done.", words.trim_end()),
+        ),
+        (format!("[guide]({path}). Next."), "guide. Next.".to_owned()),
+        (
+            format!("See ![図. One]({path}guide.md) Done."),
+            "See 図. One Done.".to_owned(),
+        ),
+        (
+            format!("[short label](guide.md) {words}Done."),
+            format!("short label {words}Done."),
+        ),
+        (
+            format!("[{}](guide.md) Done.", "é".repeat(LONGEST)),
+            format!("{} Done.", "é".repeat(LONGEST)),
+        ),
+    ] {
+        assert_eq!(streamed(&answer), expected);
+        assert_eq!(SpeechChunks::default().finish(&answer).join(" "), expected);
+    }
+}
+
+#[test]
 fn forced_cuts_never_read_a_url_suffix() {
     let path = "x".repeat(LONGEST * 2);
     for scheme in ["http://", "https://"] {

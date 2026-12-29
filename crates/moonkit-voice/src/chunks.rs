@@ -10,8 +10,8 @@ use crate::text::{
 
 /// How much text, in characters, the pieces after the first gather.
 pub const GATHER: usize = 220;
-/// Target limit for run-ons. Keep a URL intact until it can be replaced
-/// by the configured link words.
+/// Target limit for run-ons. Keep URLs and Markdown links intact
+/// until the speech formatter can replace them.
 pub const LONGEST: usize = 600;
 
 /// The pieces of one answer. Hand it the whole text so far each time.
@@ -31,6 +31,12 @@ impl Default for SpeechChunks {
             link: LINK_WORDS.to_owned(),
         }
     }
+}
+
+enum Link {
+    Outside,
+    Label,
+    Target,
 }
 
 enum Snapshot {
@@ -102,7 +108,9 @@ impl SpeechChunks {
         };
         let mut last_sentence = None;
         // Inside a link's `[label]` or `(target)`: no sentence ends there.
-        let (mut label, mut target) = (false, false);
+        let mut link = Link::Outside;
+        let mut last_break = None;
+        let mut extend_to_space = false;
         // Where the last table row ended: a run-on is never cut before it.
         let mut after_table = start;
         // Whether the line before was a table row: then any line with a
@@ -111,7 +119,7 @@ impl SpeechChunks {
         let mut index = start;
         while index < text.len() {
             if index == 0 || text[index - 1] == '\n' {
-                (label, target) = (false, false);
+                link = Link::Outside;
                 // A directive line, such as `::button[Yes! Open it](url)`,
                 // or a table row is read whole or not at all: no sentence
                 // ends inside it, and a table is never split from its
@@ -126,6 +134,7 @@ impl SpeechChunks {
                         Row::Whole(length) => {
                             index += length;
                             after_table = index;
+                            last_break = None;
                         },
                         Row::Arriving => return None,
                     }
@@ -138,14 +147,21 @@ impl SpeechChunks {
             if character == '\n' && text.get(index + 1) == Some(&'\n') {
                 return Some(index + 2);
             }
+            let inside_link = !matches!(link, Link::Outside);
             match character {
-                '[' if !target => label = true,
-                ']' if label => {
-                    label = false;
-                    target = text.get(index + 1) == Some(&'(');
+                '[' if matches!(link, Link::Outside) => link = Link::Label,
+                ']' if matches!(link, Link::Label) => {
+                    // A snapshot ending at ']' can still grow a target.
+                    link = match text.get(index + 1)? {
+                        '(' => Link::Target,
+                        _ => Link::Outside,
+                    };
                 },
-                ')' if target => target = false,
-                '.' | '!' | '?' if !label && !target => {
+                ')' if matches!(link, Link::Target) => link = Link::Outside,
+                c if c.is_whitespace() && matches!(link, Link::Outside) => {
+                    last_break = Some(index + 1);
+                },
+                '.' | '!' | '?' if matches!(link, Link::Outside) => {
                     let next = index + 1;
                     // A sentence ends where a space or a new line follows,
                     // not in "v1.2"; the end of the text may not be its end
@@ -160,19 +176,15 @@ impl SpeechChunks {
                 _ => {},
             }
             if index - start >= LONGEST && index > after_table {
-                if let Some(end) = last_sentence {
+                if let Some(end) = last_sentence.or(last_break) {
                     return Some(end);
                 }
-                // Include line breaks as possible cuts so even a partially
-                // received fence stays with the line it starts.
-                if let Some(space) = text[after_table..=index]
-                    .iter()
-                    .rposition(|c| c.is_whitespace())
-                {
-                    let at = after_table + space;
-                    return Some(at + 1);
+                // When a link spans the limit, keep scanning to the first
+                // outside space so punctuation stays with its label.
+                extend_to_space |= inside_link || !matches!(link, Link::Outside);
+                if !extend_to_space {
+                    return run_on_end(text, after_table, index);
                 }
-                return run_on_end(text, after_table, index);
             }
             index += 1;
         }
