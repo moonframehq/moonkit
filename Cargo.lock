@@ -340,10 +340,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "moonkit-agents"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "moonkit-daytona"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "moonkit-exec"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "moonkit-host"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "moonkit-luau"
 version = "0.1.0"
 dependencies = [
  "mlua",
+ "thiserror",
+]
+
+[[package]]
+name = "moonkit-machine"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 
@@ -381,6 +424,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "moonkit-sqlite"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "thiserror",
+]
+
+[[package]]
 name = "moonkit-time"
 version = "0.1.0"
 dependencies = [
@@ -394,6 +445,13 @@ dependencies = [
  "moonkit-time",
  "serde",
  "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "moonkit-voice"
+version = "0.1.0"
+dependencies = [
  "thiserror",
 ]
 
