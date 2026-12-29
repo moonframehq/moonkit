@@ -9,6 +9,7 @@ Moonframe to use them.
 | Crate | What it does |
 | --- | --- |
 | [`moonkit-agent-talk`](crates/moonkit-agent-talk) | What coding agents, their sub-agents and you say to each other, read from Claude Code's and Codex's logs, and a clock to replay it |
+| [`moonkit-luau`](crates/moonkit-luau) | The sandboxed Luau state scripts run in: safe libraries, memory and instruction limits, frozen globals |
 | [`moonkit-schedule`](crates/moonkit-schedule) | When jobs run: triggers, next-run times, job states, and blocking and async `Store` traits |
 | [`moonkit-time`](crates/moonkit-time) | The time type the other crates share and export again |
 
