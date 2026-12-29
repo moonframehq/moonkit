@@ -17,17 +17,20 @@ pub struct Query {
 
 impl Query {
     /// `None` when `text` holds no word.
+    #[must_use]
     pub fn new(text: &str) -> Option<Self> {
         let words: Vec<String> = words(text).take(MOST).map(str::to_owned).collect();
         (!words.is_empty()).then_some(Self { words })
     }
 
     /// Matches what holds every word.
+    #[must_use]
     pub fn every(&self) -> String {
         self.join(" AND ")
     }
 
     /// Matches what holds any of the words.
+    #[must_use]
     pub fn any(&self) -> String {
         self.join(" OR ")
     }

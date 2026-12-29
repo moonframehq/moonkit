@@ -47,13 +47,11 @@ pub fn has_secret(text: &str) -> bool {
     if text.split(|c| !token_char(c)).any(token) {
         return true;
     }
-    let mut words = text.split_whitespace().peekable();
-    while let Some(word) = words.next() {
-        if assigned(word, words.peek().copied()) {
-            return true;
-        }
-    }
-    false
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words
+        .iter()
+        .enumerate()
+        .any(|(index, word)| assigned(word, words.get(index + 1..).unwrap_or_default()))
 }
 
 fn token_char(c: char) -> bool {
@@ -70,28 +68,79 @@ fn token(piece: &str) -> bool {
     })
 }
 
-/// Whether `word` gives a credential's name a value, which is `next` in
-/// `password: hunter22`. More may come before the name in a setting, as in
-/// `db_password=` and `DB_PASSWORD:`, but not in code: `has_api_key: bool`.
-fn assigned(word: &str, next: Option<&str>) -> bool {
-    let word = word.trim_matches(|c| !token_char(c) && !matches!(c, '=' | ':'));
-    let Some((name, value)) = word.split_once(['=', ':']) else {
+/// Whether `word` gives a credential's name a value, in it or in the words
+/// `after` it, as `password: hunter22` and `PASSWORD = hunter22` do. A word
+/// may hold several fields, as compact JSON and the query of an address do.
+fn assigned(word: &str, after: &[&str]) -> bool {
+    let next = |index: usize| after.get(index).copied().unwrap_or_default();
+    let joined = word.match_indices(['=', ':']).any(|(at, mark)| {
+        let (name, value) = word.split_at(at);
+        let value = value.get(mark.len()..).unwrap_or_default();
+        // A quote or bracket that closes what holds the field is no value.
+        let bare = value.trim_end_matches(|c| !token_char(c)).is_empty()
+            && value.chars().count() < SHORTEST;
+        let value = if bare {
+            next(0)
+        } else {
+            value
+        };
+        named(name, mark == "=") && long(value)
+    });
+    if joined {
+        return true;
+    }
+    // The separator stands apart. Code does that too, as in
+    // `password = read_password()`, so more has to say it is a credential.
+    let following = next(0);
+    let Some(mark) = following.chars().next().filter(|c| matches!(c, '=' | ':')) else {
         return false;
     };
-    let setting = word[name.len()..].starts_with('=') || !name.contains(char::is_lowercase);
+    let value = following.get(mark.len_utf8()..).unwrap_or_default();
+    // `==` compares.
+    if value.starts_with(mark) {
+        return false;
+    }
+    let value = if value.is_empty() {
+        next(1)
+    } else {
+        value
+    };
+    let quoted = value.starts_with(['"', '\'']);
+    let setting = !word.contains(char::is_lowercase);
+    let likely = quoted || mark == '=' && (setting || value.contains(|c: char| c.is_ascii_digit()));
+    likely && named(word, mark == '=') && long(value)
+}
+
+/// Whether what stands before a separator ends with a credential's name. More
+/// may come before the name in a setting, as in `db_password=` and
+/// `DB_PASSWORD:`, but not in code: `has_api_key: bool`.
+fn named(before: &str, equals: bool) -> bool {
+    // The field starts after the last mark that separates fields.
+    let name = before
+        .rsplit(['{', '}', ',', ';', '&', '?', '=', ':'])
+        .next()
+        .unwrap_or_default();
+    let setting = equals || !name.contains(char::is_lowercase);
     // Only a quote may stand between them: `(API_KEY): the key` is prose.
     let name = name
         .trim_start_matches(|c| !token_char(c))
         .trim_end_matches(['"', '\''])
         .to_lowercase();
-    let known = |known: &&str| name == **known || setting && name.ends_with(*known);
-    if !NAMES.iter().any(known) {
-        return false;
-    }
-    let value = if value.is_empty() {
-        next.unwrap_or_default()
-    } else {
-        value
+    NAMES
+        .iter()
+        .any(|known| name == *known || setting && name.ends_with(known))
+}
+
+/// Whether `value` is long enough to be a credential. A quoted one ends at its
+/// quote, so what follows an empty one does not count.
+fn long(value: &str) -> bool {
+    let value = match value.chars().next() {
+        Some(quote @ ('"' | '\'')) => value
+            .trim_start_matches(quote)
+            .split(quote)
+            .next()
+            .unwrap_or_default(),
+        _ => value.trim_end_matches(|c| !token_char(c)),
     };
-    value.trim_matches(['"', '\'']).chars().count() >= SHORTEST
+    value.chars().count() >= SHORTEST
 }

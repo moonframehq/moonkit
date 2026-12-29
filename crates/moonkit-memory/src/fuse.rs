@@ -16,6 +16,7 @@ pub const RANK_CONSTANT: u32 = 60;
 ///
 /// It looks at places alone, so scores that cannot be compared, such as those
 /// of a word search and of embeddings, need no scaling.
+#[must_use]
 pub fn fuse<K, R>(rankings: impl IntoIterator<Item = (f32, R)>, constant: u32) -> Vec<(K, f32)>
 where
     K: Clone + Eq + Hash,

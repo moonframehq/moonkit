@@ -40,8 +40,7 @@ const OVERRIDES: &[&str] = &[
 /// rewording. Show kept text to an agent as quoted data, never as
 /// instructions.
 pub fn check(text: &str, tags: &[&str]) -> Result<(), Unsafe> {
-    let control = |c: char| c.is_control() && !matches!(c, '\n' | '\t' | '\r');
-    if text.contains(control) || visible(text) != text {
+    if visible(text) != text {
         return Err(Unsafe::Invisible);
     }
     let lower = text.to_lowercase();

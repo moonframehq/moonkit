@@ -9,7 +9,10 @@ use {
     std::{hint::black_box, num::NonZeroUsize, time::Instant},
 };
 
-const DIMENSIONS: NonZeroUsize = NonZeroUsize::new(768).unwrap();
+const DIMENSIONS: NonZeroUsize = match NonZeroUsize::new(768) {
+    Some(dimensions) => dimensions,
+    None => NonZeroUsize::MIN,
+};
 const SEARCHES: usize = 101;
 
 fn main() -> Result<()> {

@@ -27,6 +27,7 @@ pub struct Vectors<K> {
 }
 
 impl<K: Clone + Eq + Hash> Vectors<K> {
+    #[must_use]
     pub fn new(dimensions: NonZeroUsize) -> Self {
         Self {
             dimensions,
@@ -36,10 +37,12 @@ impl<K: Clone + Eq + Hash> Vectors<K> {
         }
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.keys.len()
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }

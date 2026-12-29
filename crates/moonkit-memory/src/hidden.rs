@@ -38,18 +38,36 @@ fn letter_emoji(c: char) -> bool {
     )
 }
 
+/// Whether `c`, before `after`, is a control that hides or rewrites text on a
+/// terminal. Line breaks and tabs are not: a carriage return is one only as
+/// part of `\r\n`, as alone it lets what follows overwrite the line.
+fn control(c: char, after: Option<char>) -> bool {
+    match c {
+        '\n' | '\t' => false,
+        '\r' => after != Some('\n'),
+        _ => c.is_control(),
+    }
+}
+
 /// `text` as a person sees it: without characters that draw nothing or change
-/// the direction of the text.
+/// the direction of the text, and without terminal controls such as escape.
+///
+/// It removes only that. Use [`check`](crate::check) to refuse prompt markup,
+/// overrides and secrets.
 ///
 /// The joiners and styles that some scripts and emoji are written with stay,
 /// one at a time and where they have something to join or style: a run of them
-/// could spell a message. Controls, such as a line break, are left alone.
+/// could spell a message. Line breaks and tabs stay.
 #[must_use]
 pub fn visible(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        if !hidden(c) || needed(c, kept.chars().next_back(), chars.peek().copied()) {
+        let after = chars.peek().copied();
+        if control(c, after) {
+            continue;
+        }
+        if !hidden(c) || needed(c, kept.chars().next_back(), after) {
             kept.push(c);
         }
     }

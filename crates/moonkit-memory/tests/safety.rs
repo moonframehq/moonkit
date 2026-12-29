@@ -52,6 +52,22 @@ fn what_no_one_sees_goes_or_is_refused() {
 }
 
 #[test]
+fn terminal_controls_go_but_line_breaks_stay() {
+    for (text, seen) in [
+        ("note\u{1b}]0;pwned\u{7}", "note]0;pwned"),
+        ("a\u{0}b\u{7f}c\u{9b}d", "abcd"),
+        ("rm -rf /\rhello", "rm -rf /hello"),
+        ("end\r", "end"),
+    ] {
+        assert_eq!(visible(text), seen);
+        assert_eq!(check(text, &[]), Err(Unsafe::Invisible), "{text:?}");
+    }
+    let lines = "one\r\ntwo\n\tthree";
+    assert_eq!(visible(lines), lines);
+    assert_eq!(check(lines, &[]), Ok(()));
+}
+
+#[test]
 fn removing_what_is_hidden_leaves_nothing_hidden() {
     let parts = [
         "a",
@@ -106,6 +122,16 @@ fn secrets_are_refused() {
         ("DB_PASS", "WORD: hunter22"),
         ("api_", "key: 'abcd1234'"),
         (r#"{"pass"#, r#"word":"hunter22"}"#),
+        ("PASS", "WORD = hunter22"),
+        ("PASS", "WORD =hunter22"),
+        ("DB_PASS", "WORD = correcthorse"),
+        ("pass", "word = hunter22"),
+        ("pass", r#"word = "correcthorse""#),
+        (r#""pass"#, r#"word" : "hunter22""#),
+        (r#"{"user":"bob","pass"#, r#"word":"hunter22"}"#),
+        (r#"{"a":1,"api_"#, r#"key":"abcd1234","b":2}"#),
+        ("https://x.test/?user=bob&pass", "word=hunter22"),
+        ("pass", "word=ab,cdefgh"),
         ("-----BEGIN OPENSSH ", "PRIVATE KEY----- b3BlbnNz"),
     ] {
         let text = format!("{start}{rest}");
@@ -122,6 +148,12 @@ fn words_that_only_start_as_a_secret_are_not_one() {
         "Gemini tests (GEMINI_API_KEY): system prompt",
         "-----BEGIN CERTIFICATE-----",
         "password=",
+        "let password = read_password()?;",
+        "if password == expected {}",
+        "PASSWORD = x",
+        r#"{"password":"","user":"bob"}"#,
+        r#"{"user":"bob","password":""}"#,
+        r#"{"has_password":false,"name":"bob"}"#,
         "ghp_short",
         "akimbo",
     ] {

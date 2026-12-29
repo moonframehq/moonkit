@@ -12,7 +12,8 @@ version.workspace      = true
 workspace = true
 
 [dependencies]
-thiserror.workspace = true
+thiserror.workspace             = true
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true

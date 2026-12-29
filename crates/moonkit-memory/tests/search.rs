@@ -133,6 +133,38 @@ fn a_note_bears_on_a_prompt_by_two_of_its_keywords() {
 }
 
 #[test]
+fn a_note_the_search_finds_by_two_keywords_bears_on_the_prompt() {
+    for (prompt, note) in [
+        ("rust log", "Set RUST_LOG=debug"),
+        ("rust_log debug", "Set RUST_LOG=debug"),
+        ("resume template", "The R\u{e9}sum\u{e9} template"),
+        ("r\u{e9}sum\u{e9} template", "the resume template"),
+        (
+            "re\u{301}sume\u{301} template",
+            "the r\u{e9}sum\u{e9} template",
+        ),
+    ] {
+        let db = notes(&[note]);
+        let keywords = Keywords::new(prompt).unwrap();
+        assert_eq!(matching(&db, &keywords.query().any()), [note], "{prompt}");
+        assert!(keywords.bear([note]), "{prompt}");
+    }
+}
+
+#[test]
+fn a_keyword_joined_by_an_underscore_needs_its_words_side_by_side() {
+    let keywords = Keywords::new("rust_log").unwrap();
+    assert!(!keywords.bear(["a log of rust"]));
+    assert!(!keywords.bear(["rust", "log"]));
+}
+
+#[test]
+fn accents_do_not_make_two_keywords_of_one() {
+    let keywords = Keywords::new("r\u{e9}sum\u{e9} resume").unwrap();
+    assert_eq!(keywords.iter().count(), 1);
+}
+
+#[test]
 fn a_prompt_of_one_keyword_needs_only_that_one() {
     let keywords = Keywords::new("what about quic?").unwrap();
     assert!(keywords.bear(["The relay speaks QUIC"]));
