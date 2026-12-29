@@ -10,3 +10,7 @@ ci:
     ./scripts/check-boundaries.sh
     ./scripts/check-file-size.sh
     cargo +1.91 check --locked --workspace --all-features
+
+# moonkit-page's scripts in a real browser: `just page-browser /path/to/chrome`.
+page-browser browser:
+    MOONKIT_BROWSER={{quote(browser)}} cargo test --locked --package moonkit-page --test browser -- --ignored

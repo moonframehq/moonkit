@@ -23,6 +23,9 @@ at least two apps use it and their own copies are gone.
 | # | Crate | What it holds | Comes from | Used by |
 | --- | --- | --- | --- | --- |
 | done | `moonkit-schedule` | When jobs run | Moonframe, Moltis | Moonframe, Moltis |
+| here, not adopted | `moonkit-tokens` | Tokens used, their price and totals | `sheprd-traces` | Sheprd, Simple |
+| here, not adopted | `moonkit-memory` | Searching notes, and which text is safe to keep | `sheprd-memory`, `moonframe-memories`, `moltis-memory` | all three |
+| started | `moonkit-page` | Reading a page, acting on it, and notes on it | Sheprd's annotations, Moltis's `browser` | all three |
 | 1 | `moonkit-machine` | The virtual machine protocol | `sheprd-machine-protocol` | Sheprd, Moltis |
 | 2 | `moonkit-voice` | Speech services as data: requests to send, answers to read | `moonframe-voice-core` | all three |
 | 3 | `moonkit-host` | Finding programs, starting them, private files, home folders | `sheprd-client`, and a copy in each app | all three |
@@ -49,6 +52,44 @@ one here: it counts weekdays from 0 for Sunday and fires when either day field
 matches, while ours counts from 1 and needs both. Add it as its own trigger,
 so no saved automation moves to another day. Its commit and pull request
 triggers stay in Sheprd.
+
+### Adopt `moonkit-tokens`
+
+It comes from the usage half of `sheprd-traces`, which one author wrote. Sheprd
+adopts it first and deletes its copy, then Simple, an app on Moonframe, uses it
+for its Metrics page. Reading the counts from an agent's log is not in it: that
+belongs to `moonkit-transcripts`. What a plan has left belongs to
+`moonkit-usage`.
+
+### Adopt `moonkit-memory`
+
+Only the rules that were written three times: FTS5 queries, the keywords of a
+prompt, joining rankings, the nearest embeddings, and what text to refuse.
+Databases, schemas and who may write stay in each app, which differ.
+
+- Sheprd deletes `safety.rs`, `recall.rs` and `words` in `store.rs`.
+- Moonframe deletes most of `words.rs`. `hidden` in `moonframe-packages` has
+  other uses and stays for now.
+- Moltis replaces `sanitize_fts5_query`, which drops the punctuation inside a
+  word and so misses `cargo-nextest`; `merge_rrf`, but not its merge by score;
+  and the scan that reads every embedding from SQLite for each search.
+
+`moonkit-page` has a list of hidden characters of its own. Give both one list
+once an app uses both.
+
+### `moonkit-page`
+
+The scripts that run in a page and the types that read their answers. The
+picker and the notes come from Sheprd, and the numbered elements from Moltis.
+Each app keeps its own pages: Moltis drives Chromium over CDP and runs the
+scripts itself, while Sheprd and Moonframe implement the `Page` trait for each
+platform's web view.
+
+- Moonframe starts with it, for the browser in Simple.
+- Sheprd then deletes `browser/annotate.rs` and `annotate.js`. Its wording and
+  its panel stay.
+- Moltis then deletes most of `browser/src/snapshot.rs`. Its references are
+  plain numbers today, so its tool's arguments change with it.
 
 ### 1. `moonkit-machine`
 
@@ -105,8 +146,9 @@ circular dependency. Start with the part Moonframe uses:
 
 ## Not moving
 
-- **Memory.** Sheprd keeps notes per repository, Moonframe per person, and
-  Moltis searches documents by meaning. They share a name more than rules.
+- **Where memories are kept.** Sheprd keeps notes per repository, Moonframe
+  per person, and Moltis indexes documents. Their search and safety rules are
+  in `moonkit-memory`; their databases and approval rules stay.
 - **Projects, skills and accounts.** Each is shaped by its own app.
 - **Moltis's model providers.** Only Moltis runs models itself.
 - **Sheprd's relay, tunnel and remote control.** One app uses them.
