@@ -163,9 +163,12 @@ symlinks and submodules. For the source extensions listed in the script it
 skips directories named `vendor`, `third_party` and `node_modules`, trims
 outer whitespace, removes lines starting with common comment markers or
 `#`, and retains lines with ASCII letters or digits. Eight consecutive
-retained lines totaling at least 160 bytes seed a match. It checks the
-actual bytes and extends in both directions. Each result has the repository,
-path and inclusive original line range on both sides.
+retained lines totaling at least 160 bytes seed a match. The scanner indexes
+each distinct seed once per file and compares only files from different
+repositories. It checks the actual bytes and reports each maximal match
+with the repository, path and inclusive original line range on both sides.
+For Git paths with invalid UTF-8, recover the original bytes from the parsed
+JSON string in Python with `path.encode("utf-8", "surrogateescape")`.
 
 The filter is deliberately simple. It can discard attributes, retain text
 inside strings and include generated or bundled code. The JSON includes

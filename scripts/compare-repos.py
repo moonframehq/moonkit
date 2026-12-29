@@ -25,14 +25,14 @@ def source(path):
     return file.suffix[1:] in SOURCE and not SKIP.intersection(file.parts)
 
 
-def blobs(root, commit):
-    for row in git(root, "ls-tree", "-rz", commit).split(b"\0"):
+def blobs(tree):
+    for row in tree.split(b"\0"):
         if not row:
             continue
         info, path = row.split(b"\t", 1)
         mode, kind, oid = info.split()
         if kind == b"blob" and mode.startswith(b"100"):
-            yield path.decode(), oid.decode()
+            yield path.decode("utf-8", "surrogateescape"), oid.decode("ascii")
 
 
 def read_files(root, files):
@@ -64,45 +64,75 @@ def lines_of(data):
             yield number, line
 
 
-def matching_blocks(index, docs, current):
-    """Extend qualifying eight-line matches to both ends on each alignment."""
-    root, path, numbers, lines = docs[current]
-    ends = {}
-    for pos in range(len(lines) - WIDTH + 1):
-        window = lines[pos:pos + WIDTH]
-        if sum(map(len, window)) < MIN_BYTES:
-            continue
-        # A single position saves a list allocation for most windows.
-        key = hash(window)
-        hit = index.get(key)
-        here = (current, pos)
-        if hit is None:
-            index[key] = here
-            continue
-        if isinstance(hit, tuple):
-            hit = [hit]
-            index[key] = hit
-        for previous, start in hit:
-            repo, other, nums, old = docs[previous]
-            alignment = (previous, start - pos)
-            if repo == root or ends.get(alignment, 0) > pos:
+def seed_at(lines, pos):
+    window = lines[pos:pos + WIDTH]
+    return window if sum(map(len, window)) >= MIN_BYTES else None
+
+
+def starts(lines, ids):
+    """Group possible starts by their exact prefix through the first seed."""
+    # Walking backwards lets short lines before a seed share a suffix ID.
+    # Without them a match could lose its leading lines, or be counted twice.
+    prefix = None
+    for pos in range(len(lines) - WIDTH, -1, -1):
+        key = seed_at(lines, pos)
+        if key is None:
+            if prefix is None:
                 continue
-            # Hashes select candidates only.
-            if old[start:start + WIDTH] != window:
+            key = (lines[pos], prefix)
+        prefix = ids.setdefault(key, len(ids))
+        yield prefix, lines[pos - 1] if pos else None, pos
+
+
+def chunk_ids(lines, limit):
+    """Equal IDs at level k mean equal runs of 2**k lines, byte for byte."""
+    levels = [lines]
+    width = 1
+    while width * 2 <= limit:
+        ids = {}
+        previous = levels[-1]
+        pairs = zip(previous, previous[width:])
+        levels.append([ids.setdefault(pair, len(ids)) for pair in pairs])
+        width *= 2
+    return levels
+
+
+def common_length(levels, a, b, limit):
+    """Extend in logarithmic time even on long periodic files."""
+    length = 0
+    for k in reversed(range(len(levels))):
+        width = 1 << k
+        if length + width > limit:
+            continue
+        chunks = levels[k]
+        if chunks[a + length] == chunks[b + length]:
+            length += width
+    return length
+
+
+def matching_blocks(first, second):
+    repo, other, nums, old = first
+    root, path, numbers, lines = second
+    ids = {}
+    groups = defaultdict(lambda: defaultdict(list))
+    for prefix, before, start in starts(old, ids):
+        groups[prefix][before].append(start)
+
+    # Only different predecessors can start a maximal match. Skip whole
+    # groups of interior positions, even when the same seed repeats.
+    levels = chunk_ids(old + lines, min(len(old), len(lines)))
+    for prefix, before, pos in starts(lines, ids):
+        for previous, offsets in groups.get(prefix, {}).items():
+            if before is not None and before == previous:
                 continue
-            left, right = 0, WIDTH
-            while left < min(pos, start) and old[start-left-1] == lines[pos-left-1]:
-                left += 1
-            while (start+right < len(old) and pos+right < len(lines)
-                   and old[start+right] == lines[pos+right]):
-                right += 1
-            ends[alignment] = pos + right
-            yield dict(
-                lines=left + right,
-                a=(repo, other, nums[start-left], nums[start+right-1]),
-                b=(root, path, numbers[pos-left], numbers[pos+right-1]),
-            )
-        hit.append(here)
+            for start in offsets:
+                limit = min(len(old) - start, len(lines) - pos)
+                length = common_length(levels, start, len(old) + pos, limit)
+                yield dict(
+                    lines=length,
+                    a=(repo, other, nums[start], nums[start + length - 1]),
+                    b=(root, path, numbers[pos], numbers[pos + length - 1]),
+                )
 
 
 def compare(roots):
@@ -110,7 +140,7 @@ def compare(roots):
     by_oid = defaultdict(list)
     for root in roots:
         commit = git(root, "rev-parse", "HEAD").decode().strip()
-        files = list(blobs(root, commit))
+        files = list(blobs(git(root, "ls-tree", "-rz", commit)))
         trees[root.name] = dict(commit=commit, files=len(files), sources=0, lines=0)
         for path, oid in files:
             by_oid[oid].append((root.name, path))
@@ -124,10 +154,11 @@ def compare(roots):
             if source(path):
                 scan[repo].append((path, oid))
 
-    index = {}
+    indexes = []
     docs = []
     blocks = []
     for root in roots:
+        index = defaultdict(list)
         stats = trees[root.name]
         for path, data in read_files(root, scan[root.name]):
             rows = list(lines_of(data))
@@ -136,9 +167,22 @@ def compare(roots):
             if len(rows) < WIDTH:
                 continue
             numbers, lines = zip(*rows)
-            current = len(docs)
-            docs.append((root.name, path, numbers, lines))
-            blocks.extend(matching_blocks(index, docs, current))
+            doc = (root.name, path, numbers, lines)
+            # Hashes select file pairs only. Each file enters its repository's
+            # index once per distinct seed and never queries that index.
+            keys = {
+                hash(seed) for pos in range(len(lines) - WIDTH + 1)
+                if (seed := seed_at(lines, pos)) is not None
+            }
+            for earlier in indexes:
+                candidates = {i for key in keys for i in earlier.get(key, ())}
+                for i in sorted(candidates):
+                    blocks.extend(matching_blocks(docs[i], doc))
+            if root != roots[-1] and keys:
+                for key in keys:
+                    index[key].append(len(docs))
+                docs.append(doc)
+        indexes.append(index)
 
     return dict(trees=trees, identical=identical,
                 blocks=sorted(blocks, key=lambda b: -b["lines"]))
