@@ -22,6 +22,7 @@ Moonframe to use them.
 | [`moonkit-time`](crates/moonkit-time) | The time type the other crates share and export again |
 | [`moonkit-tokens`](crates/moonkit-tokens) | The tokens agents used and what they would cost at API prices, added up by day, agent, model, project and session |
 | [`moonkit-voice`](crates/moonkit-voice) | Preparing text to read aloud, resampling PCM, detecting utterances and reading and writing WAV audio |
+| [`moonkit-workflow`](crates/moonkit-workflow) | Workflows of steps and links, checked before they run; where a run stands and what to do next; and a sandbox for the code steps agents write |
 
 [PLAN.md](PLAN.md) lists the crates to move here next, and in what order.
 
