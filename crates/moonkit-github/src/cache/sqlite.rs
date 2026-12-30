@@ -1,0 +1,133 @@
+use {
+    crate::{
+        Cache, Error, Result, Store,
+        cache::{Entry, MAX_BYTES, MAX_PULLS},
+        store::private_file,
+    },
+    rusqlite::{Connection, TransactionBehavior},
+    std::{
+        path::Path,
+        sync::{Mutex, PoisonError},
+    },
+};
+
+/// Each store owns one connection. Independent instances opening the same
+/// path coordinate through SQLite.
+pub struct SqliteStore(Mutex<Database>);
+
+struct Database {
+    connection: Connection,
+    /// SQLite changes data_version when a different connection commits.
+    loaded: Option<(i64, Cache)>,
+}
+
+impl SqliteStore {
+    /// Creates a private database in an existing app-owned directory.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        private_file(path)?;
+        Self::new(Connection::open(path)?)
+    }
+
+    /// A standalone, transient SQLite database.
+    pub fn in_memory() -> Result<Self> {
+        Self::new(Connection::open_in_memory()?)
+    }
+
+    /// Use an app-configured connection. Slot zero holds schema, quota and
+    /// generation metadata. Each pull has a separate row, so refreshing
+    /// it doesn't rewrite other pull requests and their descriptions.
+    pub fn new(connection: Connection) -> Result<Self> {
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS moonkit_github (
+                slot INTEGER PRIMARY KEY CHECK (slot >= 0),
+                data BLOB NOT NULL
+            );",
+        )?;
+        Ok(Self(Mutex::new(Database {
+            connection,
+            loaded: None,
+        })))
+    }
+}
+
+fn load(conn: &Connection) -> Result<Cache> {
+    let mut query =
+        conn.prepare("SELECT slot,length(data),data FROM moonkit_github ORDER BY slot")?;
+    let mut rows = query.query([])?;
+    let mut cache = Cache::default();
+    let mut remaining = MAX_BYTES;
+    let mut expected = 0;
+    while let Some(row) = rows.next()? {
+        let slot: i64 = row.get(0)?;
+        if slot > MAX_PULLS as i64 || slot != expected {
+            return Err(Error::Invalid("database slot"));
+        }
+        expected += 1;
+        remaining = remaining
+            .checked_sub(row.get::<_, u32>(1)? as usize)
+            .ok_or(Error::Capacity)?;
+        let bytes = row.get::<_, Vec<u8>>(2)?;
+        if slot == 0 {
+            cache = Cache::decode(&bytes)?;
+            if !cache.entries.is_empty() {
+                return Err(Error::Invalid("database metadata"));
+            }
+        } else {
+            cache.entries.push(serde_json::from_slice::<Entry>(&bytes)?);
+        }
+    }
+    cache.validate()?;
+    Ok(cache)
+}
+
+fn save(conn: &Connection, old: &Cache, next: &Cache) -> Result<()> {
+    let mut upsert = conn.prepare(
+        "INSERT INTO moonkit_github (slot, data) VALUES (?, ?)
+        ON CONFLICT(slot) DO UPDATE SET data = excluded.data",
+    )?;
+    if old.entries.is_empty() || old.generation != next.generation || old.limits != next.limits {
+        let meta = Cache {
+            generation: next.generation,
+            limits: next.limits.clone(),
+            entries: Vec::new(),
+        };
+        upsert.execute((0, meta.encode()?))?;
+    }
+    for (i, entry) in next.entries.iter().enumerate() {
+        if old.entries.get(i) != Some(entry) {
+            upsert.execute((i as i64 + 1, serde_json::to_vec(entry)?))?;
+        }
+    }
+    if next.entries.len() < old.entries.len() {
+        conn.execute("DELETE FROM moonkit_github WHERE slot > ?", [
+            next.entries.len() as i64,
+        ])?;
+    }
+    Ok(())
+}
+
+impl Store for SqliteStore {
+    type Error = Error;
+
+    fn transaction<T>(&self, change: impl FnOnce(&mut Cache) -> Result<T>) -> Result<T> {
+        let mut db = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Database { connection, loaded } = &mut *db;
+        // Reserve the write before reading, so two processes can't both
+        // observe an expired lease and then both claim it.
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        let original = match loaded.take() {
+            Some((known, cache)) if known == version => cache,
+            _ => load(&tx)?,
+        };
+        let mut next = original.clone();
+        let result = change(&mut next)?;
+        if original != next {
+            save(&tx, &original, &next)?;
+        }
+        tx.commit()?;
+        *loaded = Some((version, next));
+        Ok(result)
+    }
+}

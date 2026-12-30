@@ -1,0 +1,30 @@
+[package]
+description            = "GitHub pull request snapshots, refresh coordination and rate limits"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonkit-github"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["json", "sqlite"]
+json = ["dep:tempfile"]
+sqlite = ["dep:rusqlite"]
+async = ["dep:async-trait"]
+
+[dependencies]
+async-trait = { optional = true, workspace = true }
+moonkit-time.workspace = true
+rusqlite = { optional = true, workspace = true }
+serde = { features = ["rc"], workspace = true }
+serde_json.workspace = true
+tempfile = { optional = true, workspace = true }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

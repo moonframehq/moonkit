@@ -12,6 +12,7 @@ Moonframe to use them.
 | [`moonkit-agents`](crates/moonkit-agents) | Coding agent names, aliases, launch and sign-in commands, and pinned install recipes for each platform |
 | [`moonkit-daytona`](crates/moonkit-daytona) | Daytona sandbox requests, replies and readiness for blocking and async clients |
 | [`moonkit-exec`](crates/moonkit-exec) | Remote commands for paired nodes and Simple Worker, with argument, environment and timeout checks and replies |
+| [`moonkit-github`](crates/moonkit-github) | Pull request status, checks, reviews, descriptions, refresh claims and rate limits, with memory, JSON and SQLite stores |
 | [`moonkit-host`](crates/moonkit-host) | Finding installed programs for desktop apps, services and SSH sessions using each caller's search order |
 | [`moonkit-luau`](crates/moonkit-luau) | The sandboxed Luau state scripts run in: safe libraries, memory and instruction limits, frozen globals |
 | [`moonkit-machine`](crates/moonkit-machine) | Talking to a virtual machine's guest agent, from checking permissions to running commands and sharing its screen |
