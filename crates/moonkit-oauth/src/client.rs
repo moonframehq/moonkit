@@ -50,7 +50,7 @@ impl Client {
             client_id: String,
             client_secret: Option<SecretString>,
         }
-        let Download { installed } = serde_json::from_slice(bytes).map_err(Error::ClientFile)?;
+        let Download { installed } = crate::input::json(bytes, Error::ClientFile)?;
         if !installed.client_id.ends_with(".apps.googleusercontent.com") {
             return Err(Error::Client);
         }

@@ -32,10 +32,7 @@ impl Tokens {
             token_type: String,
             scope: Option<String>,
         }
-        if !(200..300).contains(&status) {
-            return Err(Error::refused(status, body));
-        }
-        let reply: Reply = serde_json::from_slice(body).map_err(Error::Reply)?;
+        let reply: Reply = crate::input::reply(status, body)?;
         if !reply.token_type.eq_ignore_ascii_case("bearer")
             || reply.access_token.expose_secret().is_empty()
             || reply.expires_in == Some(0)

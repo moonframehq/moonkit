@@ -1,17 +1,26 @@
 use {
     crate::{Client, Error, Form, Result},
     secrecy::SecretString,
+    std::fmt,
     url::Url,
 };
 
 /// Where to sign in, and whose answers to believe.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Server {
     pub(crate) authorize: Url,
     pub(crate) token: Url,
     pub(crate) revoke: Option<Url>,
     pub(crate) issuer: Issuer,
     pub(crate) rotates: bool,
+}
+
+impl fmt::Debug for Server {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Server")
+            .field("rotates", &self.rotates)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the callback's `iss` (RFC 9207) must be, so that another server's

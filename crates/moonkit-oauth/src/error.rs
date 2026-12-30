@@ -3,6 +3,26 @@ use serde::Deserialize;
 /// Result of building a request or reading its reply.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// A JSON failure with its location and category. Deserializer messages
+/// can quote credentials, so the original message must never be retained.
+#[derive(Debug, thiserror::Error)]
+#[error("JSON {category:?} error at line {line}, column {column}")]
+pub struct JsonError {
+    category: serde_json::error::Category,
+    line: usize,
+    column: usize,
+}
+
+impl From<serde_json::Error> for JsonError {
+    fn from(error: serde_json::Error) -> Self {
+        Self {
+            category: error.classify(),
+            line: error.line(),
+            column: error.column(),
+        }
+    }
+}
+
 /// Why a sign-in or a token request failed. Transport errors stay with the app.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -15,7 +35,7 @@ pub enum Error {
     Authentication,
     /// A download of Google's for something else than a desktop app.
     #[error("this file is not a desktop app's OAuth client")]
-    ClientFile(#[source] serde_json::Error),
+    ClientFile(#[source] JsonError),
     /// The server says it is another one than was asked.
     #[error("the sign-in server is not the expected one")]
     Issuer,
@@ -34,9 +54,12 @@ pub enum Error {
     /// A callback path or port the app cannot listen on.
     #[error("the callback address can't be used")]
     Redirect,
+    /// A client file or successful reply exceeded [`crate::MAX_JSON_BYTES`].
+    #[error("OAuth JSON input exceeded the size limit")]
+    TooLarge,
     /// A successful reply that is not what the protocol asks for.
     #[error("the sign-in server's reply can't be read")]
-    Reply(#[source] serde_json::Error),
+    Reply(#[source] JsonError),
     /// Tokens of a kind other than `Bearer`, or without one.
     #[error("the sign-in server gave no usable token")]
     Token,
@@ -76,7 +99,7 @@ impl Error {
         struct Failure {
             error: String,
         }
-        let refusal = serde_json::from_slice::<Failure>(body)
+        let refusal = crate::input::json::<Failure>(body, Self::Reply)
             .map_or(Refusal::Unknown, |failure| Refusal::from(&*failure.error));
         Self::Refused { status, refusal }
     }

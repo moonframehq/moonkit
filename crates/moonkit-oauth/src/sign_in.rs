@@ -73,7 +73,7 @@ impl Loopback {
 }
 
 /// What to ask the user for.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SignIn {
     /// The app that asks.
     pub client: Client,
@@ -87,6 +87,14 @@ pub struct SignIn {
     pub resources: Vec<Resource>,
     /// Parameters of the server's own. One that this crate sets is refused.
     pub extra: Vec<(String, String)>,
+}
+
+impl fmt::Debug for SignIn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignIn")
+            .field("client", &self.client)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SignIn {
@@ -177,7 +185,9 @@ impl Pending {
     /// `/?code=…&state=…`. `None` when it is not the answer to this sign-in,
     /// which any page or program can send: refuse it, and go on waiting.
     pub fn callback(&self, target: &str) -> Option<Callback> {
-        if target.len() > 16 * 1024 || target.contains('#') || target.chars().any(char::is_control)
+        if target.len() > crate::MAX_TARGET_BYTES
+            || target.contains('#')
+            || target.chars().any(char::is_control)
         {
             return None;
         }

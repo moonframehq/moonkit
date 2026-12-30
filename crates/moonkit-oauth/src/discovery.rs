@@ -5,15 +5,24 @@ use {
     },
     secrecy::SecretString,
     serde::{Deserialize, Serialize},
+    std::fmt,
     url::Url,
 };
 
 /// What a server says of itself (RFC 8414), for one that is not built in.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Discovery {
     server: Server,
     registration: Option<Url>,
     resources: Option<Vec<Resource>>,
+}
+
+impl fmt::Debug for Discovery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Discovery")
+            .field("server", &self.server)
+            .finish_non_exhaustive()
+    }
 }
 
 fn issuer_url(issuer: &str) -> Result<Url> {
@@ -45,11 +54,8 @@ impl Discovery {
             registration_endpoint: Option<String>,
             protected_resources: Option<Vec<Resource>>,
         }
-        if !(200..300).contains(&status) {
-            return Err(Error::refused(status, body));
-        }
         issuer_url(issuer)?;
-        let found: Metadata = serde_json::from_slice(body).map_err(Error::Reply)?;
+        let found: Metadata = crate::input::reply(status, body)?;
         if found.issuer != issuer {
             return Err(Error::Issuer);
         }
@@ -106,7 +112,7 @@ impl Discovery {
 
 /// A public app that registers itself (RFC 7591), before each sign-in, as the
 /// port in its callback changes.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Registration<'a> {
     /// The name the user sees when asked.
     pub name: &'a str,
@@ -114,6 +120,12 @@ pub struct Registration<'a> {
     pub redirect: &'a Url,
     /// All it will ask for.
     pub scopes: &'a [&'a str],
+}
+
+impl fmt::Debug for Registration<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Registration").finish_non_exhaustive()
+    }
 }
 
 impl Registration<'_> {
@@ -139,7 +151,7 @@ impl Registration<'_> {
             token_endpoint_auth_method: "none",
             scope: self.scopes.join(" "),
         })
-        .map_err(Error::Reply)
+        .map_err(|error| Error::Reply(error.into()))
     }
 
     /// Reads the reply: the app, as the server now knows it.
@@ -163,10 +175,7 @@ impl Registration<'_> {
             #[serde(default)]
             token_endpoint_auth_method: Method,
         }
-        if !(200..300).contains(&status) {
-            return Err(Error::refused(status, body));
-        }
-        let registered: Registered = serde_json::from_slice(body).map_err(Error::Reply)?;
+        let registered: Registered = crate::input::reply(status, body)?;
         match (
             registered.token_endpoint_auth_method,
             registered.client_secret,

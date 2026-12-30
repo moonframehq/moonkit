@@ -43,6 +43,13 @@
 //! # Ok::<(), moonkit_oauth::Error>(())
 //! ```
 //!
+//! # Inputs and diagnostics
+//!
+//! Enforce [`MAX_TARGET_BYTES`] (16 KiB) and [`MAX_JSON_BYTES`] (1 MiB) while
+//! reading the request target, response body or client file. The parsers also
+//! check those limits, but the app owns buffering and transport timeouts.
+//! Keep raw URLs, form values, input bytes and credential files out of logs.
+//!
 //! # Refreshing
 //!
 //! Some servers replace the refresh token each time and take a second use of
@@ -56,6 +63,7 @@ mod discovery;
 mod error;
 mod form;
 mod grant;
+mod input;
 mod resource;
 mod server;
 mod sign_in;
@@ -64,9 +72,10 @@ pub use {
     crate::{
         client::Client,
         discovery::{Discovery, Registration},
-        error::{Error, Refusal, Result},
+        error::{Error, JsonError, Refusal, Result},
         form::Form,
         grant::{Grant, Tokens},
+        input::{MAX_JSON_BYTES, MAX_TARGET_BYTES},
         resource::Resource,
         server::Server,
         sign_in::{Callback, Code, Entropy, Loopback, Pending, SignIn},

@@ -57,9 +57,6 @@ impl Form {
 impl fmt::Debug for Form {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let keys: Vec<_> = self.pairs.iter().map(|(key, _)| key).collect();
-        f.debug_struct("Form")
-            .field("url", &self.url.as_str())
-            .field("fields", &keys)
-            .finish()
+        f.debug_struct("Form").field("fields", &keys).finish()
     }
 }
