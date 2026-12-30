@@ -70,6 +70,9 @@ pub enum Error {
     /// each hour.
     #[error("the sign-in would not last")]
     NotLasting,
+    /// A refresh token may have been consumed. Discard it and sign in again.
+    #[error("refresh outcome unknown, the old refresh token cannot be reused")]
+    RefreshUncertain(#[source] Box<Error>),
     /// The server refused.
     #[error("the sign-in server refused (HTTP {status}): {refusal}")]
     Refused {
@@ -81,8 +84,8 @@ pub enum Error {
 }
 
 impl Error {
-    /// Whether only the user can help, by signing in again. Any other failure
-    /// may pass, so the grant is worth keeping.
+    /// Whether this failure requires a new sign-in. A false result does not
+    /// authorize retries. Use [`crate::Grant::refreshed`] for refresh responses.
     pub fn needs_sign_in(&self) -> bool {
         matches!(
             self,
@@ -91,6 +94,7 @@ impl Error {
                 ..
             } | Self::Scope
                 | Self::NotLasting
+                | Self::RefreshUncertain(_)
         )
     }
 

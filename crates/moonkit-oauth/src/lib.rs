@@ -57,6 +57,11 @@
 //! that a refresh is under way before it sends [`Grant::refresh`], and ask the
 //! user to sign in again if it later finds that note. [`Server::rotates`] says
 //! for which servers.
+//!
+//! Pass the HTTP status and body to [`Grant::refreshed`]. Save the updated
+//! grant before clearing the in-progress marker. With rotating servers, a
+//! lost response or [`Error::RefreshUncertain`] requires a new sign-in.
+//! Never resend the previous token after an ambiguous outcome.
 
 mod client;
 mod discovery;

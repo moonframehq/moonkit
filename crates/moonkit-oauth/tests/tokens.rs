@@ -24,16 +24,17 @@ fn first() -> Grant {
 fn a_grant_keeps_its_refresh_token_until_another_comes() {
     let grant = first();
     assert_eq!(grant.expires_at(), UnixMillis(NOW.0 + 3_600_000));
+    let server = Server::microsoft().unwrap();
     let kept = r#"{"access_token":"a2","expires_in":10,"token_type":"bearer"}"#;
-    let grant = grant.refreshed(tokens(kept), NOW, &["mail"]).unwrap();
+    let grant = grant
+        .refreshed(&server, 200, kept.as_bytes(), NOW, &["mail"])
+        .unwrap();
     assert_eq!(grant.access().expose_secret(), "a2");
     assert_eq!(grant.refresh_token().expose_secret(), "r1");
-    // An empty one is none.
-    let empty = r#"{"access_token":"a3","refresh_token":"","token_type":"bearer"}"#;
-    let grant = grant.refreshed(tokens(empty), NOW, &[]).unwrap();
-    assert_eq!(grant.refresh_token().expose_secret(), "r1");
     let rotated = r#"{"access_token":"a4","refresh_token":"r2","token_type":"bearer"}"#;
-    let grant = grant.refreshed(tokens(rotated), NOW, &[]).unwrap();
+    let grant = grant
+        .refreshed(&server, 200, rotated.as_bytes(), NOW, &[])
+        .unwrap();
     assert_eq!(grant.refresh_token().expose_secret(), "r2");
 }
 
@@ -245,4 +246,92 @@ fn no_token_is_shown_in_a_log() {
     let form = grant.refresh(&Server::google().unwrap(), &client, &[]);
     let logged = format!("{:?} {grant:?} {client:?} {form:?}", tokens(reply));
     assert!(!logged.contains("synthetic-"), "{logged}");
+}
+
+#[test]
+fn token_replies_reject_unusable_credentials() {
+    for access in [" ", "two words", "line\r\nbreak", "a=b", "==", "a:", "é"] {
+        let body = serde_json::json!({"access_token":access, "token_type":"Bearer"});
+        assert!(matches!(
+            Tokens::decode(200, body.to_string().as_bytes()),
+            Err(Error::Token)
+        ));
+    }
+    for refresh in ["", " ", "a b", "a\r\nb", "é"] {
+        let body =
+            serde_json::json!({"access_token":"a", "refresh_token":refresh,"token_type":"Bearer"});
+        assert!(matches!(
+            Tokens::decode(200, body.to_string().as_bytes()),
+            Err(Error::Token)
+        ));
+    }
+    let valid =
+        tokens(r#"{"access_token":"a0-._~+/==","refresh_token":"r:1&=","token_type":"bearer"}"#);
+    assert!(Grant::new(valid, NOW, &[]).is_ok());
+}
+
+#[test]
+fn saved_grants_require_two_usable_tokens() {
+    for (access, refresh) in [
+        ("", "r"),
+        ("a", ""),
+        ("a b", "r"),
+        ("a", "r\r\n"),
+        ("a=b", "r"),
+    ] {
+        assert!(matches!(
+            Grant::saved(access.into(), refresh.into(), NOW),
+            Err(Error::Token)
+        ));
+    }
+    assert!(Grant::saved("a==".into(), "r:1".into(), NOW).is_ok());
+}
+
+#[test]
+fn an_uncertain_rotation_cannot_be_retried_with_the_saved_token() {
+    let rotating = Server::microsoft().unwrap();
+    let stable = Server::google().unwrap();
+    let grant = first();
+    for (status, body) in [
+        (
+            200,
+            r#"{"access_token":"a b","refresh_token":"new","token_type":"bearer"}"#,
+        ),
+        (
+            200,
+            r#"{"access_token":"a","refresh_token":"new","expires_in":"bad","token_type":"bearer"}"#,
+        ),
+        (
+            200,
+            r#"{"access_token":"a","refresh_token":null,"token_type":"bearer"}"#,
+        ),
+        (
+            200,
+            r#"{"access_token":"a","refresh_token":"","token_type":"bearer"}"#,
+        ),
+        (502, "<html>"),
+    ] {
+        let error = grant
+            .refreshed(&rotating, status, body.as_bytes(), NOW, &[])
+            .unwrap_err();
+        assert!(matches!(error, Error::RefreshUncertain(_)) && error.needs_sign_in());
+        let error = grant
+            .refreshed(&stable, status, body.as_bytes(), NOW, &[])
+            .unwrap_err();
+        assert!(!error.needs_sign_in());
+    }
+    let refusal = grant
+        .refreshed(&rotating, 400, br#"{"error":"invalid_grant"}"#, NOW, &[])
+        .unwrap_err();
+    assert!(matches!(refusal, Error::Refused { .. }) && refusal.needs_sign_in());
+    let temporary = grant
+        .refreshed(
+            &rotating,
+            503,
+            br#"{"error":"temporarily_unavailable"}"#,
+            NOW,
+            &[],
+        )
+        .unwrap_err();
+    assert!(matches!(temporary, Error::Refused { .. }) && !temporary.needs_sign_in());
 }

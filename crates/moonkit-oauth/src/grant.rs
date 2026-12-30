@@ -11,6 +11,26 @@ const MARGIN_MS: i64 = 90_000;
 /// For how long a token holds when the server does not say.
 const UNSAID_SECS: u64 = 3600;
 
+// RFC 6750 bearer credentials have a non-empty alphabet followed only by
+// optional padding. Refresh tokens are opaque visible ASCII (RFC 6749).
+fn validate(access: &SecretString, refresh: Option<&SecretString>) -> Result<()> {
+    let value = access.expose_secret().trim_end_matches('=');
+    if value.is_empty()
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(&b))
+    {
+        return Err(Error::Token);
+    }
+    if let Some(token) = refresh {
+        let value = token.expose_secret();
+        if value.is_empty() || !value.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(Error::Token);
+        }
+    }
+    Ok(())
+}
+
 /// A token endpoint's reply.
 #[derive(Clone, Debug)]
 pub struct Tokens {
@@ -21,29 +41,32 @@ pub struct Tokens {
 }
 
 impl Tokens {
-    /// Reads the reply to [`Pending::exchange`](crate::Pending::exchange) or
-    /// [`Grant::refresh`]. Pass failures too: they say why.
+    /// Reads a code exchange reply, including refusals. For refresh replies
+    /// use [`Grant::refreshed`] so an uncertain rotation requires sign-in.
     pub fn decode(status: u16, body: &[u8]) -> Result<Self> {
         #[derive(Deserialize)]
         struct Reply {
             access_token: SecretString,
+            #[serde(default, deserialize_with = "present_refresh")]
             refresh_token: Option<SecretString>,
             expires_in: Option<u64>,
             token_type: String,
             scope: Option<String>,
         }
+        // Only an absent field means the current refresh token stays valid.
+        fn present_refresh<'de, D: serde::Deserializer<'de>>(
+            d: D,
+        ) -> Result<Option<SecretString>, D::Error> {
+            SecretString::deserialize(d).map(Some)
+        }
         let reply: Reply = crate::input::reply(status, body)?;
-        if !reply.token_type.eq_ignore_ascii_case("bearer")
-            || reply.access_token.expose_secret().is_empty()
-            || reply.expires_in == Some(0)
-        {
+        validate(&reply.access_token, reply.refresh_token.as_ref())?;
+        if !reply.token_type.eq_ignore_ascii_case("bearer") || reply.expires_in == Some(0) {
             return Err(Error::Token);
         }
         Ok(Self {
             access: reply.access_token,
-            refresh: reply
-                .refresh_token
-                .filter(|token| !token.expose_secret().is_empty()),
+            refresh: reply.refresh_token,
             expires_in: reply.expires_in.unwrap_or(UNSAID_SECS),
             scopes: reply
                 .scope
@@ -97,13 +120,18 @@ impl Grant {
         })
     }
 
-    /// One the app saved.
-    pub fn saved(access: SecretString, refresh: SecretString, expires_at: UnixMillis) -> Self {
-        Self {
+    /// Restores saved credentials after checking both tokens.
+    pub fn saved(
+        access: SecretString,
+        refresh: SecretString,
+        expires_at: UnixMillis,
+    ) -> Result<Self> {
+        validate(&access, Some(&refresh))?;
+        Ok(Self {
             access,
             refresh,
             expires_at,
-        }
+        })
     }
 
     /// The token to send with a request, while [`Self::is_fresh`].
@@ -153,9 +181,31 @@ impl Grant {
         Form::new(&server.token, client, pairs).with_resources(resources)
     }
 
-    /// This grant after a refresh: the refresh token stays unless the server
-    /// gave another.
-    pub fn refreshed(&self, tokens: Tokens, now: UnixMillis, needed: &[&str]) -> Result<Self> {
+    /// Processes a refresh reply from the server used for [`Self::refresh`]
+    /// or [`Self::refresh_for`]. A missing refresh token keeps the old one.
+    /// After [`Error::RefreshUncertain`], never retry the old grant.
+    pub fn refreshed(
+        &self,
+        server: &Server,
+        status: u16,
+        body: &[u8],
+        now: UnixMillis,
+        needed: &[&str],
+    ) -> Result<Self> {
+        let tokens = Tokens::decode(status, body).map_err(|error| {
+            // An unreadable success or an unrecognized response may follow
+            // consumption of a single-use token. Only a known refusal rules it out.
+            if server.rotates()
+                && ((200..300).contains(&status)
+                    || matches!(error, Error::Refused {
+                        refusal: crate::Refusal::Unknown,
+                        ..
+                    }))
+            {
+                return Error::RefreshUncertain(Box::new(error));
+            }
+            error
+        })?;
         tokens.cover(needed)?;
         let expires_at = tokens.ends(now);
         Ok(Self {
