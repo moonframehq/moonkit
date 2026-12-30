@@ -24,9 +24,13 @@ impl Query {
     }
 
     /// Matches what holds every word.
+    ///
+    /// The words have only space between them, which FTS5 reads as `AND` but
+    /// for one thing: it passes over a word its tokenizer leaves out, such as
+    /// 🅰, where after `AND` that word would match nothing.
     #[must_use]
     pub fn every(&self) -> String {
-        self.join(" AND ")
+        self.join(" ")
     }
 
     /// Matches what holds any of the words.

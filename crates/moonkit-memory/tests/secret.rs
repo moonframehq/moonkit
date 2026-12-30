@@ -54,6 +54,10 @@ fn secrets_are_refused() {
         ("pass", "word: correcthorse"),
         ("db_pass", "word: hunter22"),
         ("db_pass", "word: correcthorse\nhost: db"),
+        // A secret by name alone, so its value must look like one.
+        ("sec", "ret: hunter22"),
+        ("SEC", "RET: correcthorse"),
+        ("client_sec", "ret: correcthorse"),
         // Quoted.
         ("PASS", "WORD=\"correct horse battery\""),
         ("pass", r#"word = "correcthorse""#),
@@ -92,6 +96,10 @@ fn code_templates_and_prose_are_not_secrets() {
         "sk-learn",
         "ghp_short",
         "akimbo",
+        "Deploys to asia-northeast1-docker.pkg.dev/shop",
+        "GCP bucket asia-southeast1-backups",
+        "ASIA-PACIFIC-PARTNERSHIPS",
+        "Works on Asia-Pacific-partnerships",
         "-----BEGIN CERTIFICATE-----",
         // Nothing, or too little, is given.
         "password=",
@@ -164,6 +172,9 @@ fn code_templates_and_prose_are_not_secrets() {
         r"sed 's|https://[^:]*:\([^@]*\)@.*|\1|'",
         // Prose.
         "password: stored in Keychain",
+        "Grandma's secret: cinnamon",
+        "The secret: don't stir it",
+        "Favourite game is Secret: Hitler",
         "Gemini tests (GEMINI_API_KEY): system prompt",
         "use the --password flag",
         "Bearer authentication is used",
