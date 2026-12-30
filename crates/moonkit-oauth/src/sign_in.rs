@@ -31,17 +31,28 @@ pub enum Loopback {
     Localhost,
 }
 
+// A leading double slash would name another host when joined to the redirect.
+fn local_path(path: &str) -> bool {
+    path.starts_with('/') && !path.starts_with("//")
+}
+
 impl Loopback {
-    /// The callback on `port`. `path` starts with a slash and has no query.
+    /// The callback on `port`. `path` starts with a single slash and has no query.
     pub fn redirect(self, port: u16, path: &str) -> Result<Url> {
-        if port == 0 || !path.starts_with('/') || path.contains(['?', '#', '\\']) {
+        if port == 0 || !local_path(path) || path.contains(['?', '#', '\\']) {
             return Err(Error::Redirect);
         }
         let host = match self {
             Self::Ipv4 => "127.0.0.1",
             Self::Localhost => "localhost",
         };
-        Url::parse(&format!("http://{host}:{port}{path}")).map_err(|_| Error::Redirect)
+        let url =
+            Url::parse(&format!("http://{host}:{port}{path}")).map_err(|_| Error::Redirect)?;
+        // Removing dot segments can expose a second slash.
+        if !local_path(url.path()) {
+            return Err(Error::Redirect);
+        }
+        Ok(url)
     }
 }
 
@@ -78,6 +89,9 @@ const OURS: [&str; 9] = [
 impl SignIn {
     /// Begins one sign-in. Each needs [`Entropy`] of its own.
     pub fn start(self, server: &Server, entropy: Entropy) -> Result<Pending> {
+        if !local_path(self.redirect.path()) {
+            return Err(Error::Redirect);
+        }
         if self.extra.iter().any(|(key, _)| OURS.contains(&&**key)) {
             return Err(Error::Parameter);
         }
@@ -153,8 +167,7 @@ impl Pending {
     /// `/?code=…&state=…`. `None` when it is not the answer to this sign-in,
     /// which any page or program can send: refuse it, and go on waiting.
     pub fn callback(&self, target: &str) -> Option<Callback> {
-        // `//host` would name another host.
-        if !target.starts_with('/') || target.starts_with("//") {
+        if !local_path(target) {
             return None;
         }
         let answer = self.redirect.join(target).ok()?;

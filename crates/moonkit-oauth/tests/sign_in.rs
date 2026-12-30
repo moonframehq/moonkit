@@ -92,6 +92,25 @@ fn the_page_and_the_form_say_what_was_asked() {
 }
 
 #[test]
+fn a_callback_path_cannot_start_with_two_slashes_after_parsing() {
+    for host in [Loopback::Ipv4, Loopback::Localhost] {
+        for path in ["//done", "/a/..//done", "/%2e//done"] {
+            assert!(
+                matches!(host.redirect(43210, path), Err(Error::Redirect)),
+                "{path}"
+            );
+        }
+        assert_eq!(host.redirect(43210, "/a//done").unwrap().path(), "/a//done");
+    }
+    let mut request = sign_in();
+    request.redirect.set_path("//done");
+    assert!(matches!(
+        request.start(&Server::google().unwrap(), entropy()),
+        Err(Error::Redirect)
+    ));
+}
+
+#[test]
 fn an_answer_to_something_else_is_not_believed() {
     let pending = pending(&Server::google().unwrap());
     let state = given(&pending, "state").remove(0);
