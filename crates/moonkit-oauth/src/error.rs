@@ -1,0 +1,112 @@
+use serde::Deserialize;
+
+/// Result of building a request or reading its reply.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Why a sign-in or a token request failed. Transport errors stay with the app.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// A client ID or secret that no server would have given.
+    #[error("these are not the credentials of a registered app")]
+    Client,
+    /// A download of Google's for something else than a desktop app.
+    #[error("this file is not a desktop app's OAuth client")]
+    ClientFile(#[source] serde_json::Error),
+    /// The server says it is another one than was asked.
+    #[error("the sign-in server is not the expected one")]
+    Issuer,
+    /// An address that is not `https`, or not one at all.
+    #[error("the sign-in server gave an address that can't be used")]
+    Address,
+    /// An extra parameter that the sign-in sets itself.
+    #[error("a sign-in parameter was given twice")]
+    Parameter,
+    /// A callback path or port the app cannot listen on.
+    #[error("the callback address can't be used")]
+    Redirect,
+    /// A successful reply that is not what the protocol asks for.
+    #[error("the sign-in server's reply can't be read")]
+    Reply(#[source] serde_json::Error),
+    /// Tokens of a kind other than `Bearer`, or without one.
+    #[error("the sign-in server gave no usable token")]
+    Token,
+    /// The user, or the server, left out some of what was asked for.
+    #[error("the sign-in does not cover everything the app needs")]
+    Scope,
+    /// Access would end with the first token, so the user would be asked again
+    /// each hour.
+    #[error("the sign-in would not last")]
+    NotLasting,
+    /// The server refused.
+    #[error("the sign-in server refused (HTTP {status}): {refusal}")]
+    Refused {
+        /// HTTP status supplied by the app.
+        status: u16,
+        /// Why, as far as it said so.
+        refusal: Refusal,
+    },
+}
+
+impl Error {
+    /// Whether only the user can help, by signing in again. Any other failure
+    /// may pass, so the grant is worth keeping.
+    pub fn needs_sign_in(&self) -> bool {
+        matches!(
+            self,
+            Self::Refused {
+                refusal: Refusal::InvalidGrant,
+                ..
+            } | Self::Scope
+                | Self::NotLasting
+        )
+    }
+
+    pub(crate) fn refused(status: u16, body: &[u8]) -> Self {
+        #[derive(Deserialize)]
+        struct Failure {
+            error: String,
+        }
+        let refusal = serde_json::from_slice::<Failure>(body)
+            .map_or(Refusal::Unknown, |failure| Refusal::from(&*failure.error));
+        Self::Refused { status, refusal }
+    }
+}
+
+/// The `error` codes of RFC 6749 that an app treats differently. What a server
+/// adds in words is not kept: anyone could have written it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Refusal {
+    /// The user, or an administrator, said no.
+    #[error("access was denied")]
+    AccessDenied,
+    /// The app is unknown there, or its secret is wrong.
+    #[error("the app is not registered there")]
+    InvalidClient,
+    /// The code or refresh token is used, expired or taken back.
+    #[error("the sign-in is no longer valid")]
+    InvalidGrant,
+    /// The app may not ask for this.
+    #[error("the app may not ask for this access")]
+    InvalidScope,
+    /// A fault that may pass.
+    #[error("the server is not available right now")]
+    Unavailable,
+    /// Anything else.
+    #[error("it gave no known reason")]
+    Unknown,
+}
+
+impl From<&str> for Refusal {
+    fn from(code: &str) -> Self {
+        match code {
+            "access_denied" => Self::AccessDenied,
+            "invalid_client" | "unauthorized_client" => Self::InvalidClient,
+            "invalid_grant" => Self::InvalidGrant,
+            "invalid_scope" => Self::InvalidScope,
+            "server_error" | "temporarily_unavailable" => Self::Unavailable,
+            _ => Self::Unknown,
+        }
+    }
+}

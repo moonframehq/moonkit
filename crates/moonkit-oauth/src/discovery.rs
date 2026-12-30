@@ -1,0 +1,156 @@
+use {
+    crate::{
+        Client, Error, Result, Server,
+        server::{Issuer, https},
+    },
+    secrecy::SecretString,
+    serde::{Deserialize, Serialize},
+    url::Url,
+};
+
+/// What a server says of itself (RFC 8414), for one that is not built in.
+#[derive(Clone, Debug)]
+pub struct Discovery {
+    server: Server,
+    registration: Option<Url>,
+    resources: Option<Vec<String>>,
+}
+
+impl Discovery {
+    /// Where `issuer` keeps it. For one with a path, the well-known part comes
+    /// before the path.
+    pub fn url(issuer: &str) -> Result<Url> {
+        let mut url = https(issuer)?;
+        if url.query().is_some() {
+            return Err(Error::Address);
+        }
+        let path = url.path().trim_end_matches('/').to_owned();
+        url.set_path(&format!("/.well-known/oauth-authorization-server{path}"));
+        Ok(url)
+    }
+
+    /// Reads what was found at [`Self::url`]. It must be of the same `issuer`.
+    pub fn decode(issuer: &str, status: u16, body: &[u8]) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Metadata {
+            issuer: String,
+            authorization_endpoint: String,
+            token_endpoint: String,
+            revocation_endpoint: Option<String>,
+            registration_endpoint: Option<String>,
+            protected_resources: Option<Vec<String>>,
+            #[serde(default)]
+            authorization_response_iss_parameter_supported: bool,
+        }
+        if !(200..300).contains(&status) {
+            return Err(Error::refused(status, body));
+        }
+        let found: Metadata = serde_json::from_slice(body).map_err(Error::Reply)?;
+        if found.issuer != issuer {
+            return Err(Error::Issuer);
+        }
+        let optional = |address: Option<String>| address.map(|one| https(&one)).transpose();
+        Ok(Self {
+            server: Server {
+                authorize: https(&found.authorization_endpoint)?,
+                token: https(&found.token_endpoint)?,
+                revoke: optional(found.revocation_endpoint)?,
+                issuer: if found.authorization_response_iss_parameter_supported {
+                    Issuer::Always(found.issuer)
+                } else {
+                    Issuer::WhenGiven(found.issuer)
+                },
+                rotates: true,
+            },
+            registration: optional(found.registration_endpoint)?,
+            resources: found.protected_resources,
+        })
+    }
+
+    /// Where to sign in.
+    pub fn server(&self) -> &Server {
+        &self.server
+    }
+
+    /// Where an app can register itself, if it can.
+    pub fn registration(&self) -> Option<&Url> {
+        self.registration.as_ref()
+    }
+
+    /// The services the server gives tokens for, when it lists them.
+    pub fn resources(&self) -> Option<&[String]> {
+        self.resources.as_deref()
+    }
+
+    /// Whether every address is of the issuer's own origin. Many servers have
+    /// another, so an app checks this only for one it knows not to.
+    pub fn is_one_origin(&self) -> bool {
+        let origin = self.server.token.origin();
+        [&self.server.authorize]
+            .into_iter()
+            .chain(&self.server.revoke)
+            .chain(&self.registration)
+            .all(|url| url.origin() == origin)
+            && match &self.server.issuer {
+                Issuer::Always(issuer) | Issuer::WhenGiven(issuer) => {
+                    Url::parse(issuer).is_ok_and(|url| url.origin() == origin)
+                },
+                Issuer::MicrosoftTenant => false,
+            }
+    }
+}
+
+/// A public app that registers itself (RFC 7591), before each sign-in, as the
+/// port in its callback changes.
+#[derive(Clone, Debug)]
+pub struct Registration<'a> {
+    /// The name the user sees when asked.
+    pub name: &'a str,
+    /// The callback of the sign-in it is for.
+    pub redirect: &'a Url,
+    /// All it will ask for.
+    pub scopes: &'a [&'a str],
+}
+
+impl Registration<'_> {
+    /// The JSON to POST to [`Discovery::registration`].
+    pub fn body(&self) -> Result<Vec<u8>> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            client_name: &'a str,
+            application_type: &'static str,
+            redirect_uris: [&'a str; 1],
+            grant_types: [&'static str; 2],
+            response_types: [&'static str; 1],
+            token_endpoint_auth_method: &'static str,
+            scope: String,
+        }
+        serde_json::to_vec(&Body {
+            client_name: self.name,
+            application_type: "native",
+            redirect_uris: [self.redirect.as_str()],
+            grant_types: ["authorization_code", "refresh_token"],
+            response_types: ["code"],
+            token_endpoint_auth_method: "none",
+            scope: self.scopes.join(" "),
+        })
+        .map_err(Error::Reply)
+    }
+
+    /// Reads the reply: the app, as the server now knows it.
+    pub fn decode(status: u16, body: &[u8]) -> Result<Client> {
+        #[derive(Deserialize)]
+        struct Registered {
+            client_id: String,
+            client_secret: Option<SecretString>,
+        }
+        if !(200..300).contains(&status) {
+            return Err(Error::refused(status, body));
+        }
+        let registered: Registered = serde_json::from_slice(body).map_err(Error::Reply)?;
+        match registered.client_secret {
+            Some(secret) => Client::with_secret(registered.client_id, secret),
+            None => Client::public(registered.client_id),
+        }
+    }
+}

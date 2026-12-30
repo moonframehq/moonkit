@@ -1,0 +1,208 @@
+use {
+    crate::{Client, Error, Form, Refusal, Result, Server},
+    base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD},
+    secrecy::{ExposeSecret, SecretString},
+    sha2::{Digest, Sha256},
+    std::{collections::HashMap, fmt},
+    url::Url,
+};
+
+/// Bytes for one sign-in, from the system's random source.
+#[derive(Clone)]
+pub struct Entropy {
+    /// Proves, when the code is exchanged, that the same app asked for it.
+    pub verifier: [u8; 32],
+    /// Tells this sign-in's callback from a forged one.
+    pub state: [u8; 32],
+}
+
+impl fmt::Debug for Entropy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Entropy(..)")
+    }
+}
+
+/// How the callback names this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loopback {
+    /// `127.0.0.1`, which RFC 8252 recommends.
+    Ipv4,
+    /// `localhost`, for which alone Microsoft lets the port vary.
+    Localhost,
+}
+
+impl Loopback {
+    /// The callback on `port`. `path` starts with a slash and has no query.
+    pub fn redirect(self, port: u16, path: &str) -> Result<Url> {
+        if port == 0 || !path.starts_with('/') || path.contains(['?', '#', '\\']) {
+            return Err(Error::Redirect);
+        }
+        let host = match self {
+            Self::Ipv4 => "127.0.0.1",
+            Self::Localhost => "localhost",
+        };
+        Url::parse(&format!("http://{host}:{port}{path}")).map_err(|_| Error::Redirect)
+    }
+}
+
+/// What to ask the user for.
+#[derive(Clone, Debug)]
+pub struct SignIn {
+    /// The app that asks.
+    pub client: Client,
+    /// Where the browser brings the answer: see [`Loopback::redirect`].
+    pub redirect: Url,
+    /// The access to ask for.
+    pub scopes: Vec<String>,
+    /// The account to offer first.
+    pub login_hint: Option<String>,
+    /// The services the tokens are for (RFC 8707), where the server asks.
+    pub resources: Vec<String>,
+    /// Parameters of the server's own. One that this crate sets is refused.
+    pub extra: Vec<(String, String)>,
+}
+
+/// Set by [`SignIn::start`], so not by the app.
+const OURS: [&str; 9] = [
+    "client_id",
+    "code_challenge",
+    "code_challenge_method",
+    "login_hint",
+    "redirect_uri",
+    "resource",
+    "response_type",
+    "scope",
+    "state",
+];
+
+impl SignIn {
+    /// Begins one sign-in. Each needs [`Entropy`] of its own.
+    pub fn start(self, server: &Server, entropy: Entropy) -> Result<Pending> {
+        if self.extra.iter().any(|(key, _)| OURS.contains(&&**key)) {
+            return Err(Error::Parameter);
+        }
+        let verifier = URL_SAFE_NO_PAD.encode(entropy.verifier);
+        let state = URL_SAFE_NO_PAD.encode(entropy.state);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let mut url = server.authorize.clone();
+        let mut query = url.query_pairs_mut();
+        query.extend_pairs([
+            ("client_id", self.client.id()),
+            ("redirect_uri", self.redirect.as_str()),
+            ("response_type", "code"),
+            ("scope", &self.scopes.join(" ")),
+            ("state", &state),
+            ("code_challenge", &challenge),
+            ("code_challenge_method", "S256"),
+        ]);
+        query.extend_pairs(self.login_hint.iter().map(|hint| ("login_hint", hint)));
+        query.extend_pairs(self.resources.iter().map(|one| ("resource", one)));
+        query.extend_pairs(&self.extra);
+        drop(query);
+        Ok(Pending {
+            url,
+            server: server.clone(),
+            client: self.client,
+            redirect: self.redirect,
+            verifier: verifier.into(),
+            state: state.into(),
+        })
+    }
+}
+
+/// A sign-in the user has not finished. Drop it to give up.
+pub struct Pending {
+    url: Url,
+    server: Server,
+    client: Client,
+    redirect: Url,
+    verifier: SecretString,
+    state: SecretString,
+}
+
+impl fmt::Debug for Pending {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Not the URL, which has the state.
+        f.debug_struct("Pending")
+            .field("client", &self.client)
+            .field("redirect", &self.redirect.as_str())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The server's answer, brought by the user's browser.
+#[derive(Clone, Debug)]
+pub enum Callback {
+    /// To exchange for tokens, at once and once.
+    Code(Code),
+    /// There will be none.
+    Refused(Refusal),
+}
+
+/// Proof that the user agreed.
+#[derive(Clone, Debug)]
+pub struct Code(SecretString);
+
+impl Pending {
+    /// The page to open in the user's own browser.
+    pub fn url(&self) -> &Url {
+        &self.url
+    }
+
+    /// Reads the target of a request to the loopback address, such as
+    /// `/?code=…&state=…`. `None` when it is not the answer to this sign-in,
+    /// which any page or program can send: refuse it, and go on waiting.
+    pub fn callback(&self, target: &str) -> Option<Callback> {
+        // `//host` would name another host.
+        if !target.starts_with('/') || target.starts_with("//") {
+            return None;
+        }
+        let answer = self.redirect.join(target).ok()?;
+        if answer.origin() != self.redirect.origin() || answer.path() != self.redirect.path() {
+            return None;
+        }
+        let mut given = HashMap::new();
+        for (key, value) in answer.query_pairs() {
+            // Two of one kind could be read differently elsewhere.
+            if given.insert(key, value).is_some() {
+                return None;
+            }
+        }
+        if !same(given.get("state")?, self.state.expose_secret())
+            || !self
+                .server
+                .issuer
+                .accepts(given.get("iss").map(|iss| &**iss))
+        {
+            return None;
+        }
+        match (given.get("code"), given.get("error")) {
+            (Some(code), None) if !code.is_empty() => {
+                Some(Callback::Code(Code(code.to_string().into())))
+            },
+            (None, Some(error)) => Some(Callback::Refused(Refusal::from(&**error))),
+            _ => None,
+        }
+    }
+
+    /// The form that exchanges the code. Read its reply with
+    /// [`Tokens::decode`](crate::Tokens::decode).
+    pub fn exchange(&self, code: &Code) -> Form {
+        Form::new(&self.server.token, &self.client, [
+            ("grant_type", "authorization_code".into()),
+            ("redirect_uri", self.redirect.as_str().into()),
+            ("code", code.0.clone()),
+            ("code_verifier", self.verifier.clone()),
+        ])
+    }
+}
+
+/// Compares without telling, by the time it takes, how much was right.
+fn same(given: &str, expected: &str) -> bool {
+    given.len() == expected.len()
+        && given
+            .bytes()
+            .zip(expected.bytes())
+            .fold(0, |wrong, (a, b)| wrong | (a ^ b))
+            == 0
+}
