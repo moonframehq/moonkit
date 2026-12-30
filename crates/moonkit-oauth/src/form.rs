@@ -32,6 +32,18 @@ impl Form {
         }
     }
 
+    pub(crate) fn with_resources<'a>(
+        mut self,
+        resources: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        self.pairs.extend(
+            resources
+                .into_iter()
+                .map(|resource| ("resource", resource.into())),
+        );
+        self
+    }
+
     /// Where to send it.
     pub fn url(&self) -> &Url {
         &self.url

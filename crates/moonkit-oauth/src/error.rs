@@ -22,6 +22,9 @@ pub enum Error {
     /// An extra parameter that the sign-in sets itself.
     #[error("a sign-in parameter was given twice")]
     Parameter,
+    /// A token was requested for a resource outside the sign-in's selection.
+    #[error("the resource was not requested at sign-in")]
+    Resource,
     /// A callback path or port the app cannot listen on.
     #[error("the callback address can't be used")]
     Redirect,

@@ -129,10 +129,23 @@ impl Grant {
         self.expires_at.0 > now.0.saturating_add(MARGIN_MS)
     }
 
-    /// The form that gets a new access token. `scopes` is for a server that
-    /// gives one token per service, and otherwise empty. See the crate's
-    /// documentation for what to save before sending it.
+    /// Requests a new access token with optional scopes and no resource
+    /// indicators. Use [`Self::refresh_for`] for a specific service.
+    /// See the crate's documentation for what to save before sending it.
     pub fn refresh(&self, server: &Server, client: &Client, scopes: &[&str]) -> Form {
+        self.refresh_for(server, client, scopes, &[])
+    }
+
+    /// Requests a new access token for the selected services (RFC 8707).
+    /// The app keeps the granted resource identifiers alongside the grant
+    /// and passes those it needs on each refresh.
+    pub fn refresh_for(
+        &self,
+        server: &Server,
+        client: &Client,
+        scopes: &[&str],
+        resources: &[&str],
+    ) -> Form {
         let mut pairs = vec![
             ("grant_type", "refresh_token".into()),
             ("refresh_token", self.refresh.clone()),
@@ -140,7 +153,7 @@ impl Grant {
         if !scopes.is_empty() {
             pairs.push(("scope", scopes.join(" ").into()));
         }
-        Form::new(&server.token, client, pairs)
+        Form::new(&server.token, client, pairs).with_resources(resources.iter().copied())
     }
 
     /// This grant after a refresh: the refresh token stays unless the server

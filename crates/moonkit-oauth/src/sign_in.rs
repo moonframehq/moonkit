@@ -118,6 +118,7 @@ impl SignIn {
             server: server.clone(),
             client: self.client,
             redirect: self.redirect,
+            resources: self.resources,
             verifier: verifier.into(),
             state: state.into(),
         })
@@ -130,6 +131,7 @@ pub struct Pending {
     server: Server,
     client: Client,
     redirect: Url,
+    resources: Vec<String>,
     verifier: SecretString,
     state: SecretString,
 }
@@ -198,9 +200,31 @@ impl Pending {
         }
     }
 
-    /// The form that exchanges the code. Read its reply with
+    /// Exchanges the code for all resources requested at sign-in.
+    /// For a single audience, use [`Self::exchange_for`]. Read the reply with
     /// [`Tokens::decode`](crate::Tokens::decode).
     pub fn exchange(&self, code: &Code) -> Form {
+        self.exchange_form(code)
+            .with_resources(self.resources.iter().map(String::as_str))
+    }
+
+    /// Selects resources for the access token (RFC 8707). If sign-in named
+    /// resources, only those may be selected. An empty slice omits the field
+    /// and lets the server choose its default.
+    pub fn exchange_for(&self, code: &Code, resources: &[&str]) -> Result<Form> {
+        if !self.resources.is_empty()
+            && resources
+                .iter()
+                .any(|resource| !self.resources.iter().any(|requested| requested == resource))
+        {
+            return Err(Error::Resource);
+        }
+        Ok(self
+            .exchange_form(code)
+            .with_resources(resources.iter().copied()))
+    }
+
+    fn exchange_form(&self, code: &Code) -> Form {
         Form::new(&self.server.token, &self.client, [
             ("grant_type", "authorization_code".into()),
             ("redirect_uri", self.redirect.as_str().into()),

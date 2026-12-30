@@ -14,7 +14,10 @@ fn sign_in() -> SignIn {
         redirect: Loopback::Ipv4.redirect(43210, "/done").unwrap(),
         scopes: vec!["mail".into(), "offline".into()],
         login_hint: Some("me+mail@example.org".into()),
-        resources: vec!["imap.example.org".into(), "smtp.example.org".into()],
+        resources: vec![
+            "https://imap.example.org".into(),
+            "https://smtp.example.org".into(),
+        ],
         extra: vec![("prompt".into(), "consent".into())],
     }
 }
@@ -77,7 +80,11 @@ fn the_page_and_the_form_say_what_was_asked() {
     assert_eq!(given(&pending, "redirect_uri"), [
         "http://127.0.0.1:43210/done"
     ]);
-    assert_eq!(given(&pending, "resource").len(), 2);
+    let resources = given(&pending, "resource");
+    assert_eq!(resources, [
+        "https://imap.example.org",
+        "https://smtp.example.org"
+    ]);
     // Only the form has what proves the app.
     assert!(!pending.url().as_str().contains("synthetic-secret"));
 
@@ -89,6 +96,54 @@ fn the_page_and_the_form_say_what_was_asked() {
     assert_eq!(form.url().as_str(), "https://oauth2.googleapis.com/token");
     assert!(has("code", "a/b") && has("client_id", ID) && has("client_secret", "synthetic-secret"));
     assert!(has("redirect_uri", "http://127.0.0.1:43210/done"));
+    assert!(
+        form.pairs()
+            .filter_map(|(key, value)| (key == "resource").then_some(value))
+            .eq(resources)
+    );
+}
+
+#[test]
+fn the_exchange_can_select_a_service_without_adding_an_unrequested_one() {
+    let pending = pending(&Server::google().unwrap());
+    let Some(Callback::Code(code)) = answer(&pending, "code=c") else {
+        panic!("a code");
+    };
+    let smtp = "https://smtp.example.org";
+    let form = pending.exchange_for(&code, &[smtp]).unwrap();
+    assert!(
+        form.pairs()
+            .filter(|(key, _)| *key == "resource")
+            .eq([("resource", smtp)])
+    );
+    assert!(form.pairs().any(|(key, _)| key == "code_verifier"));
+    assert!(matches!(
+        pending.exchange_for(&code, &[smtp, "https://other.example.org"]),
+        Err(Error::Resource)
+    ));
+    let default = pending.exchange_for(&code, &[]).unwrap();
+    assert!(!default.pairs().any(|(key, _)| key == "resource"));
+}
+
+#[test]
+fn a_service_can_be_named_first_at_the_token_endpoint() {
+    let mut request = sign_in();
+    request.resources.clear();
+    let pending = request
+        .start(&Server::google().unwrap(), entropy())
+        .unwrap();
+    let Some(Callback::Code(code)) = answer(&pending, "code=c") else {
+        panic!("a code");
+    };
+    assert!(
+        !pending
+            .exchange(&code)
+            .pairs()
+            .any(|(key, _)| key == "resource")
+    );
+    let smtp = "https://smtp.example.org";
+    let form = pending.exchange_for(&code, &[smtp]).unwrap();
+    assert!(form.pairs().any(|pair| pair == ("resource", smtp)));
 }
 
 #[test]
