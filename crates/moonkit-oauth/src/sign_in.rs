@@ -3,7 +3,10 @@ use {
     base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD},
     secrecy::{ExposeSecret, SecretString},
     sha2::{Digest, Sha256},
-    std::{collections::HashMap, fmt},
+    std::{
+        collections::{HashMap, HashSet},
+        fmt,
+    },
     url::Url,
 };
 
@@ -36,6 +39,21 @@ fn local_path(path: &str) -> bool {
     path.starts_with('/') && !path.starts_with("//")
 }
 
+pub(crate) fn validate_redirect(url: &Url) -> Result<()> {
+    if url.scheme() != "http"
+        || !matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port_or_known_default() == Some(0)
+        || !local_path(url.path())
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(Error::Redirect);
+    }
+    Ok(())
+}
+
 impl Loopback {
     /// The callback on `port`. `path` starts with a single slash and has no query.
     pub fn redirect(self, port: u16, path: &str) -> Result<Url> {
@@ -49,9 +67,7 @@ impl Loopback {
         let url =
             Url::parse(&format!("http://{host}:{port}{path}")).map_err(|_| Error::Redirect)?;
         // Removing dot segments can expose a second slash.
-        if !local_path(url.path()) {
-            return Err(Error::Redirect);
-        }
+        validate_redirect(&url)?;
         Ok(url)
     }
 }
@@ -73,27 +89,19 @@ pub struct SignIn {
     pub extra: Vec<(String, String)>,
 }
 
-/// Set by [`SignIn::start`], so not by the app.
-const OURS: [&str; 9] = [
-    "client_id",
-    "code_challenge",
-    "code_challenge_method",
-    "login_hint",
-    "redirect_uri",
-    "resource",
-    "response_type",
-    "scope",
-    "state",
-];
-
 impl SignIn {
     /// Begins one sign-in. Each needs [`Entropy`] of its own.
     pub fn start(self, server: &Server, entropy: Entropy) -> Result<Pending> {
-        if !local_path(self.redirect.path()) {
-            return Err(Error::Redirect);
-        }
-        if self.extra.iter().any(|(key, _)| OURS.contains(&&**key)) {
-            return Err(Error::Parameter);
+        validate_redirect(&self.redirect)?;
+        let mut keys: HashSet<_> = server
+            .authorize
+            .query_pairs()
+            .map(|(key, _)| key.into_owned())
+            .collect();
+        for (key, _) in &self.extra {
+            if crate::server::RESERVED.contains(&key.as_str()) || !keys.insert(key.clone()) {
+                return Err(Error::Parameter);
+            }
         }
         let verifier = URL_SAFE_NO_PAD.encode(entropy.verifier);
         let state = URL_SAFE_NO_PAD.encode(entropy.state);
@@ -169,15 +177,17 @@ impl Pending {
     /// `/?code=…&state=…`. `None` when it is not the answer to this sign-in,
     /// which any page or program can send: refuse it, and go on waiting.
     pub fn callback(&self, target: &str) -> Option<Callback> {
-        if !local_path(target) {
+        if target.len() > 16 * 1024 || target.contains('#') || target.chars().any(char::is_control)
+        {
             return None;
         }
-        let answer = self.redirect.join(target).ok()?;
-        if answer.origin() != self.redirect.origin() || answer.path() != self.redirect.path() {
+        // Compare the raw origin-form path before a URL parser can fold dot segments.
+        let (path, query) = target.split_once('?')?;
+        if path != self.redirect.path() {
             return None;
         }
         let mut given = HashMap::new();
-        for (key, value) in answer.query_pairs() {
+        for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
             // Two of one kind could be read differently elsewhere.
             if given.insert(key, value).is_some() {
                 return None;

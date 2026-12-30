@@ -226,7 +226,11 @@ fn an_app_registers_the_callback_it_will_use() {
     assert_eq!(body["redirect_uris"][0], "http://127.0.0.1:43210/done");
     assert_eq!(body["scope"], "mail offline_access");
     assert_eq!(body["token_endpoint_auth_method"], "none");
-    let client = Registration::decode(201, br#"{"client_id":"new"}"#).unwrap();
+    let client = Registration::decode(
+        201,
+        br#"{"client_id":"new","token_endpoint_auth_method":"none"}"#,
+    )
+    .unwrap();
     assert!(client.id() == "new" && client.secret().is_none());
     assert!(Registration::decode(400, b"{}").is_err());
 }

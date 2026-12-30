@@ -16,14 +16,19 @@ pub struct Discovery {
     resources: Option<Vec<String>>,
 }
 
+fn issuer_url(issuer: &str) -> Result<Url> {
+    let url = https(issuer)?;
+    if url.query().is_some() {
+        return Err(Error::Address);
+    }
+    Ok(url)
+}
+
 impl Discovery {
     /// Where `issuer` keeps it. For one with a path, the well-known part comes
     /// before the path.
     pub fn url(issuer: &str) -> Result<Url> {
-        let mut url = https(issuer)?;
-        if url.query().is_some() {
-            return Err(Error::Address);
-        }
+        let mut url = issuer_url(issuer)?;
         let path = url.path().trim_end_matches('/').to_owned();
         url.set_path(&format!("/.well-known/oauth-authorization-server{path}"));
         Ok(url)
@@ -39,12 +44,11 @@ impl Discovery {
             revocation_endpoint: Option<String>,
             registration_endpoint: Option<String>,
             protected_resources: Option<Vec<String>>,
-            #[serde(default)]
-            authorization_response_iss_parameter_supported: bool,
         }
         if !(200..300).contains(&status) {
             return Err(Error::refused(status, body));
         }
+        issuer_url(issuer)?;
         let found: Metadata = serde_json::from_slice(body).map_err(Error::Reply)?;
         if found.issuer != issuer {
             return Err(Error::Issuer);
@@ -55,11 +59,8 @@ impl Discovery {
                 authorize: https(&found.authorization_endpoint)?,
                 token: https(&found.token_endpoint)?,
                 revoke: optional(found.revocation_endpoint)?,
-                issuer: if found.authorization_response_iss_parameter_supported {
-                    Issuer::Always(found.issuer)
-                } else {
-                    Issuer::WhenGiven(found.issuer)
-                },
+                // Metadata cannot opt the app out of its mix-up defense.
+                issuer: Issuer::Always(found.issuer),
                 rotates: true,
             },
             registration: optional(found.registration_endpoint)?,
@@ -67,7 +68,10 @@ impl Discovery {
         })
     }
 
-    /// Where to sign in.
+    /// Where to sign in. Discovered servers must return the exact issuer in
+    /// each callback (RFC 9207), even if they omit the capability flag.
+    /// Only use metadata retrieved from the intended issuer. Check endpoint
+    /// origins against the app's network policy before making any requests.
     pub fn server(&self) -> &Server {
         &self.server
     }
@@ -125,6 +129,7 @@ impl Registration<'_> {
             token_endpoint_auth_method: &'static str,
             scope: String,
         }
+        crate::sign_in::validate_redirect(self.redirect)?;
         serde_json::to_vec(&Body {
             client_name: self.name,
             application_type: "native",
@@ -138,19 +143,38 @@ impl Registration<'_> {
     }
 
     /// Reads the reply: the app, as the server now knows it.
+    /// Accepts public clients and explicit client_secret_post registrations.
+    /// An omitted method defaults to HTTP Basic (RFC 7591), which forms cannot express.
     pub fn decode(status: u16, body: &[u8]) -> Result<Client> {
+        #[derive(Deserialize, Default)]
+        enum Method {
+            #[serde(rename = "none")]
+            Public,
+            #[serde(rename = "client_secret_post")]
+            Post,
+            #[default]
+            #[serde(other)]
+            Unsupported,
+        }
         #[derive(Deserialize)]
         struct Registered {
             client_id: String,
             client_secret: Option<SecretString>,
+            #[serde(default)]
+            token_endpoint_auth_method: Method,
         }
         if !(200..300).contains(&status) {
             return Err(Error::refused(status, body));
         }
         let registered: Registered = serde_json::from_slice(body).map_err(Error::Reply)?;
-        match registered.client_secret {
-            Some(secret) => Client::with_secret(registered.client_id, secret),
-            None => Client::public(registered.client_id),
+        match (
+            registered.token_endpoint_auth_method,
+            registered.client_secret,
+        ) {
+            (Method::Public, None) => Client::public(registered.client_id),
+            (Method::Post, Some(secret)) => Client::with_secret(registered.client_id, secret),
+            (Method::Public, Some(_)) | (Method::Post, None) => Err(Error::Client),
+            (Method::Unsupported, _) => Err(Error::Authentication),
         }
     }
 }

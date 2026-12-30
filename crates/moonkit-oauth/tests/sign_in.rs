@@ -177,6 +177,10 @@ fn an_answer_to_something_else_is_not_believed() {
         good.replace(&state, &state.to_lowercase()),
         good.replace(&state, &state[1..]),
         good.replace("/done", "/other"),
+        good.replace("/done", "/other/../done"),
+        good.replace("/done", "/other/%2e%2E/done"),
+        format!("{good}#fragment"),
+        format!("{good}&x={}", "a".repeat(16384)),
         good.replace("code=c", "code="),
         good.replace("&code=c", ""),
         format!("{good}&state={state}"),
@@ -200,10 +204,18 @@ fn a_server_is_known_by_its_name() {
 
     let microsoft = pending(&Server::microsoft().unwrap());
     assert!(answer(&microsoft, "code=c").is_some());
-    let tenant = "code=c&iss=https%3A%2F%2Flogin.microsoftonline.com%2Fabc%2Fv2.0";
+    let id = "9188040d-6c67-4c5b-b112-36a304b66dad";
+    let tenant = &format!("code=c&iss=https://login.microsoftonline.com/{id}/v2.0");
     assert!(answer(&microsoft, tenant).is_some());
     for bad in [
         tenant.replace("https", "http"),
+        tenant.replace(id, ""),
+        tenant.replace(id, "abc"),
+        tenant.replace(id, &format!("extra/{id}")),
+        tenant.replace(".com", ".com:444"),
+        tenant.replace("login.", "user@login."),
+        format!("{tenant}?x"),
+        format!("{tenant}%23frag"),
         tenant.replace("microsoftonline.com", "microsoftonline.com.evil.example"),
         tenant.replace("v2.0", "v1.0"),
     ] {

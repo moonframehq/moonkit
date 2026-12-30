@@ -10,6 +10,9 @@ pub enum Error {
     /// A client ID or secret that no server would have given.
     #[error("these are not the credentials of a registered app")]
     Client,
+    /// Registration requires authentication the app cannot send in a form.
+    #[error("unsupported token endpoint authentication method")]
+    Authentication,
     /// A download of Google's for something else than a desktop app.
     #[error("this file is not a desktop app's OAuth client")]
     ClientFile(#[source] serde_json::Error),
@@ -20,7 +23,7 @@ pub enum Error {
     #[error("the sign-in server gave an address that can't be used")]
     Address,
     /// An extra parameter that the sign-in sets itself.
-    #[error("a sign-in parameter was given twice")]
+    #[error("a reserved or duplicate OAuth parameter was supplied")]
     Parameter,
     /// A token was requested for a resource outside the sign-in's selection.
     #[error("the resource was not requested at sign-in")]

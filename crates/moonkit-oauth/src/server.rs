@@ -32,17 +32,57 @@ impl Issuer {
             (Self::Always(issuer), given) => given == Some(issuer),
             (Self::WhenGiven(_) | Self::MicrosoftTenant, None) => true,
             (Self::WhenGiven(issuer), Some(given)) => given == issuer,
-            (Self::MicrosoftTenant, Some(given)) => Url::parse(given).is_ok_and(|url| {
-                url.scheme() == "https"
-                    && url.host_str() == Some("login.microsoftonline.com")
-                    && url.path().ends_with("/v2.0")
-            }),
+            (Self::MicrosoftTenant, Some(given)) => given
+                .strip_prefix("https://login.microsoftonline.com/")
+                .and_then(|path| path.strip_suffix("/v2.0"))
+                .is_some_and(tenant_id),
         }
     }
 }
 
+// The common v2 endpoint returns an issuer with a tenant GUID. Compare the
+// original spelling so URL normalization cannot hide extra path components.
+fn tenant_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, byte)| match i {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
+pub(crate) const RESERVED: &[&str] = &[
+    "client_id",
+    "client_secret",
+    "code",
+    "code_challenge",
+    "code_challenge_method",
+    "code_verifier",
+    "grant_type",
+    "login_hint",
+    "redirect_uri",
+    "resource",
+    "response_type",
+    "scope",
+    "state",
+    "refresh_token",
+    "token",
+    "token_type_hint",
+    "access_token",
+    "client_name",
+    "application_type",
+    "redirect_uris",
+    "grant_types",
+    "response_types",
+    "token_endpoint_auth_method",
+];
+
 /// An address a secret may be sent to.
 pub(crate) fn https(address: &str) -> Result<Url> {
+    let uri = fluent_uri::Uri::parse(address).map_err(|_| Error::Address)?;
+    let authority = uri.authority().ok_or(Error::Address)?;
+    if authority.userinfo().is_some() || authority.host().is_empty() {
+        return Err(Error::Address);
+    }
     let url = Url::parse(address).map_err(|_| Error::Address)?;
     if url.scheme() != "https"
         || url.host_str().is_none()
@@ -51,6 +91,12 @@ pub(crate) fn https(address: &str) -> Result<Url> {
         || url.fragment().is_some()
     {
         return Err(Error::Address);
+    }
+    if url
+        .query_pairs()
+        .any(|(key, _)| RESERVED.contains(&key.as_ref()))
+    {
+        return Err(Error::Parameter);
     }
     Ok(url)
 }
