@@ -15,8 +15,8 @@ fn sign_in() -> SignIn {
         scopes: vec!["mail".into(), "offline".into()],
         login_hint: Some("me+mail@example.org".into()),
         resources: vec![
-            "https://imap.example.org".into(),
-            "https://smtp.example.org".into(),
+            "https://imap.example.org".parse().unwrap(),
+            "https://smtp.example.org".parse().unwrap(),
         ],
         extra: vec![("prompt".into(), "consent".into())],
     }
@@ -109,16 +109,18 @@ fn the_exchange_can_select_a_service_without_adding_an_unrequested_one() {
     let Some(Callback::Code(code)) = answer(&pending, "code=c") else {
         panic!("a code");
     };
-    let smtp = "https://smtp.example.org";
-    let form = pending.exchange_for(&code, &[smtp]).unwrap();
+    let smtp = "https://smtp.example.org".parse().unwrap();
+    let form = pending
+        .exchange_for(&code, std::slice::from_ref(&smtp))
+        .unwrap();
     assert!(
         form.pairs()
             .filter(|(key, _)| *key == "resource")
-            .eq([("resource", smtp)])
+            .eq([("resource", smtp.as_ref())])
     );
     assert!(form.pairs().any(|(key, _)| key == "code_verifier"));
     assert!(matches!(
-        pending.exchange_for(&code, &[smtp, "https://other.example.org"]),
+        pending.exchange_for(&code, &[smtp, "https://other.example.org".parse().unwrap()]),
         Err(Error::Resource)
     ));
     let default = pending.exchange_for(&code, &[]).unwrap();
@@ -141,9 +143,11 @@ fn a_service_can_be_named_first_at_the_token_endpoint() {
             .pairs()
             .any(|(key, _)| key == "resource")
     );
-    let smtp = "https://smtp.example.org";
-    let form = pending.exchange_for(&code, &[smtp]).unwrap();
-    assert!(form.pairs().any(|pair| pair == ("resource", smtp)));
+    let smtp = "https://smtp.example.org".parse().unwrap();
+    let form = pending
+        .exchange_for(&code, std::slice::from_ref(&smtp))
+        .unwrap();
+    assert!(form.pairs().any(|pair| pair == ("resource", smtp.as_ref())));
 }
 
 #[test]

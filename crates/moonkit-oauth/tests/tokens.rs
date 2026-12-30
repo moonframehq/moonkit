@@ -141,15 +141,16 @@ fn a_refresh_and_a_revocation_name_the_app() {
 fn a_refresh_names_each_service_separately_from_scope() {
     let server = Server::google().unwrap();
     let client = Client::public("id").unwrap();
-    let resources = ["https://imap.example.org", "https://smtp.example.org"];
+    let resources =
+        ["https://imap.example.org", "https://smtp.example.org"].map(|s| s.parse().unwrap());
     let form = first().refresh_for(&server, &client, &["mail", "other"], &resources);
     assert_eq!(form.pairs().collect::<Vec<_>>(), [
         ("client_id", "id"),
         ("grant_type", "refresh_token"),
         ("refresh_token", "r1"),
         ("scope", "mail other"),
-        ("resource", resources[0]),
-        ("resource", resources[1]),
+        ("resource", resources[0].as_ref()),
+        ("resource", resources[1].as_ref()),
     ]);
 }
 

@@ -1,5 +1,5 @@
 use {
-    crate::{Client, Error, Form, Refusal, Result, Server},
+    crate::{Client, Error, Form, Refusal, Resource, Result, Server},
     base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD},
     secrecy::{ExposeSecret, SecretString},
     sha2::{Digest, Sha256},
@@ -84,7 +84,7 @@ pub struct SignIn {
     /// The account to offer first.
     pub login_hint: Option<String>,
     /// The services the tokens are for (RFC 8707), where the server asks.
-    pub resources: Vec<String>,
+    pub resources: Vec<Resource>,
     /// Parameters of the server's own. One that this crate sets is refused.
     pub extra: Vec<(String, String)>,
 }
@@ -139,7 +139,7 @@ pub struct Pending {
     server: Server,
     client: Client,
     redirect: Url,
-    resources: Vec<String>,
+    resources: Vec<Resource>,
     verifier: SecretString,
     state: SecretString,
 }
@@ -214,24 +214,21 @@ impl Pending {
     /// For a single audience, use [`Self::exchange_for`]. Read the reply with
     /// [`Tokens::decode`](crate::Tokens::decode).
     pub fn exchange(&self, code: &Code) -> Form {
-        self.exchange_form(code)
-            .with_resources(self.resources.iter().map(String::as_str))
+        self.exchange_form(code).with_resources(&self.resources)
     }
 
     /// Selects resources for the access token (RFC 8707). If sign-in named
     /// resources, only those may be selected. An empty slice omits the field
     /// and lets the server choose its default.
-    pub fn exchange_for(&self, code: &Code, resources: &[&str]) -> Result<Form> {
+    pub fn exchange_for(&self, code: &Code, resources: &[Resource]) -> Result<Form> {
         if !self.resources.is_empty()
             && resources
                 .iter()
-                .any(|resource| !self.resources.iter().any(|requested| requested == resource))
+                .any(|resource| !self.resources.contains(resource))
         {
             return Err(Error::Resource);
         }
-        Ok(self
-            .exchange_form(code)
-            .with_resources(resources.iter().copied()))
+        Ok(self.exchange_form(code).with_resources(resources))
     }
 
     fn exchange_form(&self, code: &Code) -> Form {

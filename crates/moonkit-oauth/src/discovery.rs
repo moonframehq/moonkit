@@ -1,6 +1,6 @@
 use {
     crate::{
-        Client, Error, Result, Server,
+        Client, Error, Resource, Result, Server,
         server::{Issuer, https},
     },
     secrecy::SecretString,
@@ -13,7 +13,7 @@ use {
 pub struct Discovery {
     server: Server,
     registration: Option<Url>,
-    resources: Option<Vec<String>>,
+    resources: Option<Vec<Resource>>,
 }
 
 fn issuer_url(issuer: &str) -> Result<Url> {
@@ -43,7 +43,7 @@ impl Discovery {
             token_endpoint: String,
             revocation_endpoint: Option<String>,
             registration_endpoint: Option<String>,
-            protected_resources: Option<Vec<String>>,
+            protected_resources: Option<Vec<Resource>>,
         }
         if !(200..300).contains(&status) {
             return Err(Error::refused(status, body));
@@ -82,7 +82,7 @@ impl Discovery {
     }
 
     /// The services the server gives tokens for, when it lists them.
-    pub fn resources(&self) -> Option<&[String]> {
+    pub fn resources(&self) -> Option<&[Resource]> {
         self.resources.as_deref()
     }
 

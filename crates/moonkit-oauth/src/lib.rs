@@ -56,6 +56,7 @@ mod discovery;
 mod error;
 mod form;
 mod grant;
+mod resource;
 mod server;
 mod sign_in;
 
@@ -66,6 +67,7 @@ pub use {
         error::{Error, Refusal, Result},
         form::Form,
         grant::{Grant, Tokens},
+        resource::Resource,
         server::Server,
         sign_in::{Callback, Code, Entropy, Loopback, Pending, SignIn},
     },

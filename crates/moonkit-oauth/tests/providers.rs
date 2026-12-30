@@ -173,3 +173,38 @@ fn registration_only_sends_secrets_using_an_explicitly_supported_method() {
     let client = Registration::decode(201, body).unwrap();
     assert!(client.secret().is_some());
 }
+
+#[test]
+fn resource_identifiers_are_absolute_fragment_free_and_keep_their_spelling() {
+    for invalid in [
+        "",
+        "mail",
+        "/relative",
+        "urn:mail#fragment",
+        "https://api.example/#",
+        "urn:a b",
+        "urn:%zz",
+    ] {
+        assert!(matches!(
+            invalid.parse::<moonkit_oauth::Resource>(),
+            Err(Error::ResourceUri)
+        ));
+        let metadata = METADATA.replace('{', &format!(r#"{{"protected_resources":["{invalid}"],"#));
+        assert!(Discovery::decode(ISSUER, 200, metadata.as_bytes()).is_err());
+    }
+
+    let ids = ["urn:mail", "https://API.example:443/%2fa?x=1"];
+    let mut sign_in = request();
+    sign_in.resources = ids.map(|s| s.parse().unwrap()).into();
+    let pending = sign_in
+        .start(&Server::google().unwrap(), entropy())
+        .unwrap();
+    assert!(
+        pending
+            .url()
+            .query_pairs()
+            .filter(|(k, _)| k == "resource")
+            .map(|(_, v)| v)
+            .eq(ids)
+    );
+}

@@ -1,5 +1,5 @@
 use {
-    crate::{Client, Error, Form, Result, Server},
+    crate::{Client, Error, Form, Resource, Result, Server},
     moonkit_time::UnixMillis,
     secrecy::{ExposeSecret, SecretString},
     serde::Deserialize,
@@ -144,7 +144,7 @@ impl Grant {
         server: &Server,
         client: &Client,
         scopes: &[&str],
-        resources: &[&str],
+        resources: &[Resource],
     ) -> Form {
         let mut pairs = vec![
             ("grant_type", "refresh_token".into()),
@@ -153,7 +153,7 @@ impl Grant {
         if !scopes.is_empty() {
             pairs.push(("scope", scopes.join(" ").into()));
         }
-        Form::new(&server.token, client, pairs).with_resources(resources.iter().copied())
+        Form::new(&server.token, client, pairs).with_resources(resources)
     }
 
     /// This grant after a refresh: the refresh token stays unless the server

@@ -25,6 +25,9 @@ pub enum Error {
     /// An extra parameter that the sign-in sets itself.
     #[error("a reserved or duplicate OAuth parameter was supplied")]
     Parameter,
+    /// A service identifier is relative, malformed or has a fragment.
+    #[error("expected an absolute resource URI without a fragment")]
+    ResourceUri,
     /// A token was requested for a resource outside the sign-in's selection.
     #[error("the resource was not requested at sign-in")]
     Resource,

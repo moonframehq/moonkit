@@ -1,5 +1,5 @@
 use {
-    crate::Client,
+    crate::{Client, Resource},
     secrecy::{ExposeSecret, SecretString},
     std::fmt,
     url::Url,
@@ -32,14 +32,11 @@ impl Form {
         }
     }
 
-    pub(crate) fn with_resources<'a>(
-        mut self,
-        resources: impl IntoIterator<Item = &'a str>,
-    ) -> Self {
+    pub(crate) fn with_resources(mut self, resources: &[Resource]) -> Self {
         self.pairs.extend(
             resources
-                .into_iter()
-                .map(|resource| ("resource", resource.into())),
+                .iter()
+                .map(|resource| ("resource", resource.as_ref().into())),
         );
         self
     }
