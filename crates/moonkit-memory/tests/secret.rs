@@ -54,8 +54,11 @@ fn secrets_are_refused() {
         ("pass", "word: correcthorse"),
         ("db_pass", "word: hunter22"),
         ("db_pass", "word: correcthorse\nhost: db"),
-        // A secret by name alone, so its value must look like one.
-        ("sec", "ret: hunter22"),
+        // A bare secret is prose only after other words on its line.
+        ("sec", "ret: correcthorse"),
+        ("  - sec", "ret: correcthorse"),
+        ("host: db\nsec", "ret: correcthorse\nport: 1"),
+        ("the sec", "ret: hunter22"),
         ("SEC", "RET: correcthorse"),
         ("client_sec", "ret: correcthorse"),
         // Quoted.
@@ -197,6 +200,9 @@ fn a_long_run_of_separators_is_checked_in_one_pass() {
         "\"=",
         "password=",
         "password:x;",
+        "secret:x ",
+        "secret: correct ",
+        "-secret:",
         "password: ",
         "://",
         "--password ",

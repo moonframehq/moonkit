@@ -91,8 +91,9 @@ const LONGEST: usize = 128;
 /// Code and templates are not values: `password: String`, `$PASSWORD`,
 /// `<your password>` and `read_password()`. Where the text may be code or
 /// prose, as in `password = secret` or `password: see below`, an unquoted
-/// value needs a digit or a symbol, or to end its line after a `:`. After a
-/// bare `secret:`, ending its line is not enough, as in `secret: cinnamon`.
+/// value needs a digit or a symbol, or to end its line after a `:`. Ending
+/// its line is not enough after words and a bare `secret:`, as in
+/// `Grandma's secret: cinnamon`.
 ///
 /// It is a backstop against keeping one by accident. A credential that looks
 /// like any other text, or like code, goes unseen.
@@ -213,6 +214,8 @@ enum Kind {
     Setting,
     /// `password:`, of YAML, JSON, prose or code.
     Field,
+    /// `secret:` after other words, as in `Grandma's secret: cinnamon`.
+    Prose,
     /// `password =`, `:=` or `=>`, which is code or prose.
     Code,
 }
@@ -234,7 +237,7 @@ fn assigned(text: &str) -> bool {
             .find(|mark| rest.starts_with(mark))
             .unwrap_or("=");
         from = at + mark.len();
-        let Some(name) = name_before(before) else {
+        let Some((lead, name)) = name_before(before) else {
             continue;
         };
         // In a setting, the value is one whatever it looks like. Elsewhere it
@@ -244,6 +247,9 @@ fn assigned(text: &str) -> bool {
         let kind = match mark {
             "=" if capitals => Kind::Variable,
             "=" if tight => Kind::Setting,
+            ":" if !capitals && name.eq_ignore_ascii_case("secret") && follows_words(lead) => {
+                Kind::Prose
+            },
             ":" => Kind::Field,
             _ => Kind::Code,
         };
@@ -255,15 +261,25 @@ fn assigned(text: &str) -> bool {
     false
 }
 
-/// The credential's name that `before` ends with. Only space and a quote may
-/// follow it: `(API_KEY): the key` is prose.
-fn name_before(before: &str) -> Option<&str> {
+/// Whether the line that `lead` ends in has a word already.
+fn follows_words(lead: &str) -> bool {
+    lead.chars()
+        .rev()
+        .take_while(|&c| c != '\n')
+        .any(char::is_alphanumeric)
+}
+
+/// The credential's name that `before` ends with, after what leads to it. Only
+/// space and a quote may follow it: `(API_KEY): the key` is prose.
+fn name_before(before: &str) -> Option<(&str, &str)> {
     let before = before.trim_end_matches([' ', '\t']);
     let before = before.strip_suffix(quote).unwrap_or(before);
     // As in JSON that is itself in a string.
     let before = before.strip_suffix('\\').unwrap_or(before);
     let start = before.trim_end_matches(name_char).len();
-    before.get(start..).filter(|name| credential(name))
+    before
+        .split_at_checked(start)
+        .filter(|(_, name)| credential(name))
 }
 
 /// Whether what follows a separator is a credential. A quoted one may start on
@@ -306,7 +322,7 @@ fn gives(after: &str, name: &str, kind: Kind) -> bool {
     let value = bare(word);
     let given = match kind {
         Kind::Variable => filled(value),
-        Kind::Setting | Kind::Field | Kind::Code => literal(value),
+        Kind::Setting | Kind::Field | Kind::Prose | Kind::Code => literal(value),
     };
     if !given {
         return false;
@@ -328,9 +344,7 @@ fn gives(after: &str, name: &str, kind: Kind) -> bool {
             && !value.ends_with('.')
             && (rest.is_empty() || rest.starts_with(['\r', '\n']))
     };
-    // `secret: cinnamon` is prose, while a `password` is given to be used.
-    let told = name.eq_ignore_ascii_case("secret") && name.contains(char::is_lowercase);
-    marked || kind == Kind::Field && !told && ends_line()
+    marked || kind == Kind::Field && ends_line()
 }
 
 /// Whether `c` may be in a word or a name beside letters, as in `don't`.
