@@ -194,7 +194,13 @@ impl Cache {
                 .iter()
                 .enumerate()
                 .filter(|(_, entry)| entry.active(now).is_none())
-                .min_by_key(|(_, entry)| entry.snapshot.as_ref().map(|s| s.summary.observed))
+                .min_by_key(|(_, entry)| {
+                    entry
+                        .snapshot
+                        .as_ref()
+                        .map(|s| s.summary.observed)
+                        .max(entry.invalidated.map(Invalidation::cutoff))
+                })
                 .map(|(i, _)| i)
                 .ok_or(Error::Capacity)?;
             self.entries.swap_remove(oldest);
@@ -283,15 +289,18 @@ impl Cache {
 
     /// A push or webhook makes the current answer stale, including any
     /// outstanding read that began before the change.
-    pub fn invalidate(&mut self, key: &Key, now: UnixMillis) {
-        if let Some(entry) = self.entries.iter_mut().find(|e| &e.key == key) {
-            let cutoff = entry.invalidated.map_or(now, |mark| mark.cutoff().max(now));
-            entry.invalidated = Some(Invalidation::Pending(cutoff));
-            // A push may race the read in the same millisecond.
-            if let Some(claim) = &mut entry.claim {
-                claim.superseded = true;
-            }
+    /// Keep the cutoff even before the first local read. It shares the
+    /// entry bound and eviction policy with snapshots. Returns
+    /// [`Error::Capacity`] if every slot is held by an active reader.
+    pub fn invalidate(&mut self, key: &Key, now: UnixMillis) -> Result<()> {
+        let entry = self.entry(key, now)?;
+        let cutoff = entry.invalidated.map_or(now, |mark| mark.cutoff().max(now));
+        entry.invalidated = Some(Invalidation::Pending(cutoff));
+        // A push may race the read in the same millisecond.
+        if let Some(claim) = &mut entry.claim {
+            claim.superseded = true;
         }
+        Ok(())
     }
 
     /// Complete a claim. Returns false for an expired or superseded worker.
@@ -338,19 +347,28 @@ impl Cache {
         {
             return Ok(false);
         }
-        let old = entry.snapshot.as_deref();
-        if let Some(old) = old {
-            let prior = &old.summary;
-            if prior.observed > report.observed
-                || (origin == Origin::Shared && prior.observed == report.observed)
-                || prior.value.updated_at > report.summary.updated_at
-                || (prior.value.state == State::Merged && report.summary.state != State::Merged)
+        // Expiry hides the snapshot but does not make it safe to reopen a
+        // confirmed merge or accept a replay after a clock adjustment.
+        let snapshot = match entry.snapshot.as_deref() {
+            Some(old)
+                if old.summary.value.updated_at > report.summary.updated_at
+                    || (old.summary.value.state == State::Merged
+                        && report.summary.state != State::Merged) =>
             {
                 return Ok(false);
-            }
-        }
-        let old = entry.available(now);
-        let snapshot = Arc::new(Snapshot::merge(old, report));
+            },
+            Some(old)
+                if old.summary.observed > report.observed
+                    || (origin == Origin::Shared && old.summary.observed == report.observed) =>
+            {
+                let Some(filled) = old.backfill(report) else {
+                    return Ok(false);
+                };
+                filled
+            },
+            _ => Snapshot::merge(entry.available(now), report),
+        };
+        let snapshot = Arc::new(snapshot);
         entry.bytes = serde_json::to_vec(&snapshot)?.len();
         entry.snapshot = Some(Arc::clone(&snapshot));
         entry.invalidated = entry

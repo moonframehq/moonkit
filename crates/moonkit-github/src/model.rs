@@ -233,6 +233,38 @@ impl Snapshot {
             })
     }
 
+    /// A later summary may have arrived first. Only enrich the same PR
+    /// revision, keeping the original age and source of every field.
+    pub(crate) fn backfill(&self, report: Report) -> Option<Self> {
+        let current = &self.summary.value;
+        if current.head_oid != report.summary.head_oid
+            || current.base_branch != report.summary.base_branch
+            || current.updated_at != report.summary.updated_at
+            || current.state != report.summary.state
+        {
+            return None;
+        }
+
+        let mut next = self.clone();
+        let observed = report.observed;
+        let source = &report.source;
+        // At the same instant a complete page improves a partial one.
+        if let Some(Sample {
+            observed: at,
+            value: Checks::Partial(_),
+            ..
+        }) = &next.checks
+            && *at == observed
+            && matches!(report.checks, Some(Checks::Complete(_)))
+        {
+            next.checks = None;
+        }
+        fill(&mut next.checks, report.checks, observed, source);
+        fill(&mut next.review, report.review, observed, source);
+        fill(&mut next.description, report.description, observed, source);
+        (next != *self).then_some(next)
+    }
+
     pub(crate) fn merge(previous: Option<&Self>, report: Report) -> Self {
         let Report {
             observed,
@@ -277,5 +309,17 @@ impl Snapshot {
                 value: summary,
             },
         }
+    }
+}
+
+fn fill<T>(slot: &mut Option<Sample<T>>, value: Option<T>, observed: UnixMillis, source: &str) {
+    if let Some(value) = value
+        && slot.as_ref().is_none_or(|old| old.observed < observed)
+    {
+        *slot = Some(Sample {
+            value,
+            observed,
+            source: source.to_owned(),
+        });
     }
 }

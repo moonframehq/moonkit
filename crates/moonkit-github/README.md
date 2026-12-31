@@ -38,13 +38,17 @@ Use one cache per private application profile. Run disk operations on a worker.
    transaction. Use `Cache::release` on failure and `Cache::record_limit` for
    quotas and retry deadlines, including when the last successful request
    exhausted the allowance. Recheck after a peer update or a lease timeout.
-4. Call `invalidate` on a webhook or push. Drop the affected scope on access
+4. Call `invalidate` on a webhook or push, even for a PR with no local
+   snapshot. Handle `Error::Capacity` by retrying once a slot is free.
+   Drop the affected scope on access
    changes and call `forget_account` at sign-out. Reject later traffic for
    revoked grants before it reaches the cache.
 
 The [crate example](src/lib.rs) shows a blocking transaction.
 A report preserves the original request start time. A summary-only read
-cannot make existing details fresher. A changed head removes old checks.
+cannot make existing details fresher. An older report for the same head,
+base, state and update time can supply details if each is missing or older.
+A changed head removes old checks.
 Each observation is display data. Independently verify the current head
 and authority before taking action.
 

@@ -12,6 +12,8 @@ version.workspace      = true
 workspace = true
 
 [features]
+# This crate ships all three stores by default. Apps with a different
+# SQLite binding can disable defaults and enable just JSON or async.
 default = ["json", "sqlite"]
 json = ["dep:tempfile"]
 sqlite = ["dep:rusqlite"]

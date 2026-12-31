@@ -245,7 +245,7 @@ fn partial_checks_cannot_answer_a_request_for_all_checks() -> Result<()> {
 fn stale_workers_cannot_undo_a_nudge_expiry_revocation_or_merge() -> Result<()> {
     let mut c = Cache::default();
     let first = claim(&mut c, NOW)?;
-    c.invalidate(&key(), NEXT);
+    c.invalidate(&key(), NEXT)?;
     assert!(!c.finish(&first, report(NOW), NEXT)?);
     let second = claim(&mut c, NEXT)?;
     let third = claim(&mut c, second.expires())?;
@@ -358,7 +358,7 @@ fn three_fleet_members_agree_on_one_fetch_and_fail_over() -> Result<()> {
             request.route(cache, NEXT, &me, [0, 1, 2])?,
             Route::Local(Refresh::Fresh)
         );
-        cache.invalidate(&key(), NEXT);
+        cache.invalidate(&key(), NEXT)?;
     }
     assert_eq!(
         request.route(&mut caches[2], NEXT, &2, [1])?,
@@ -459,7 +459,7 @@ fn a_nudge_keeps_old_checks_visible_but_due_after_a_summary_refresh() -> Result<
     let mut cache = Cache::default();
     cache.observe(report(NOW), NOW)?;
     let lease = claim(&mut cache, NEXT)?;
-    cache.invalidate(&key(), NEXT);
+    cache.invalidate(&key(), NEXT)?;
     assert!(!cache.finish(&lease, report(NEXT), NEXT)?);
     let next = claim(&mut cache, NEXT)?;
     let mut badge = report(NEXT);
@@ -478,9 +478,121 @@ fn a_nudge_keeps_old_checks_visible_but_due_after_a_summary_refresh() -> Result<
 fn nudge_in_the_same_millisecond_still_requires_one_new_read() -> Result<()> {
     let mut cache = Cache::default();
     cache.observe(report(NOW), NOW)?;
-    cache.invalidate(&key(), NOW);
+    cache.invalidate(&key(), NOW)?;
     let lease = claim(&mut cache, NOW)?;
     assert!(cache.finish(&lease, report(NOW), NOW)?);
     assert_eq!(cache.begin(&key(), API, &[], NOW, NOW)?, Refresh::Fresh);
+    Ok(())
+}
+
+#[test]
+fn webhook_before_first_report_survives_restart_and_rejects_earlier_reads() -> Result<()> {
+    let mut cache = Cache::default();
+    cache.invalidate(&key(), NEXT)?;
+    let mut cache = Cache::decode(&cache.encode()?)?;
+    assert!(!cache.observe(report(NOW), NEXT)?);
+    assert!(!cache.observe(report(NEXT), NEXT)?);
+    assert!(cache.get(&key(), NEXT).is_none());
+    let lease = claim(&mut cache, NEXT)?;
+    assert!(cache.finish(&lease, report(NEXT), NEXT)?);
+    assert_eq!(cache.begin(&key(), API, &[], NOW, NEXT)?, Refresh::Fresh);
+    Ok(())
+}
+
+#[test]
+fn delayed_details_fill_gaps_without_replacing_newer_fields_or_summary() -> Result<()> {
+    let mut cache = Cache::default();
+    let mut badge = report(RESET);
+    badge.source = "laptop".into();
+    badge.summary.title = "More recent title".into();
+    badge.checks = None;
+    badge.description = None;
+    badge.review = Some(Review::ChangesRequested);
+    cache.observe(badge, RESET)?;
+    cache.record_limit(
+        key().scope.account(),
+        Limit::Secondary(UnixMillis(RESET.0 + 1000)),
+        RESET,
+    )?;
+    assert!(cache.observe(report(NEXT), RESET)?);
+    let snapshot = cache.get(&key(), RESET).unwrap();
+    assert_eq!(snapshot.summary.observed, RESET);
+    assert_eq!(snapshot.summary.source, "laptop");
+    assert_eq!(snapshot.summary.value.title, "More recent title");
+    assert_eq!(
+        snapshot.review.as_ref().unwrap().value,
+        Review::ChangesRequested
+    );
+    assert_eq!(snapshot.description.as_ref().unwrap().observed, NEXT);
+    assert_eq!(snapshot.checks.as_ref().unwrap().source, "desktop");
+    assert!(snapshot.covers(&[Field::CompleteChecks], NEXT));
+    assert!(!snapshot.covers(&[Field::Checks], RESET));
+    assert!(!cache.observe(report(NOW), RESET)?);
+    assert!(!cache.observe(report(NEXT), RESET)?);
+    Ok(())
+}
+
+#[test]
+fn delayed_reports_never_cross_a_webhook_head_base_or_revision_change() -> Result<()> {
+    let mut cache = Cache::default();
+    cache.invalidate(&key(), NEXT)?;
+    let mut badge = report(RESET);
+    badge.checks = None;
+    badge.review = None;
+    badge.description = None;
+    cache.observe(badge, RESET)?;
+    assert!(!cache.observe(report(NOW), RESET)?);
+    let mut different_head = report(RESET);
+    different_head.summary.head_oid = "def".into();
+    let mut different_base = report(RESET);
+    different_base.summary.base_branch = "release".into();
+    let mut different_revision = report(RESET);
+    different_revision.summary.updated_at = NEXT;
+    for other in [different_head, different_base, different_revision] {
+        assert!(!cache.observe(other, RESET)?);
+    }
+    assert!(cache.observe(report(RESET), RESET)?);
+    assert!(!cache.observe(report(RESET), RESET)?);
+    Ok(())
+}
+
+#[test]
+fn equal_time_reports_can_complete_checks_but_never_truncate_them() -> Result<()> {
+    let mut cache = Cache::default();
+    let mut partial = report(NOW);
+    partial.checks = Some(Checks::Partial(vec![]));
+    cache.observe(partial.clone(), NOW)?;
+    assert!(cache.observe(report(NOW), NOW)?);
+    assert!(!cache.observe(partial, NOW)?);
+    assert!(
+        cache
+            .get(&key(), NOW)
+            .unwrap()
+            .covers(&[Field::CompleteChecks], NOW)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_webhook_cannot_displace_an_active_claim() -> Result<()> {
+    let mut cache = Cache::default();
+    let lease = claim(&mut cache, NOW)?;
+    for n in 8..=518 {
+        let pull = key().scope.pull(n)?;
+        assert!(matches!(
+            cache.begin(&pull, API, &[], NOW, NOW)?,
+            Refresh::Fetch(_)
+        ));
+    }
+    let missing = key().scope.pull(519)?;
+    assert!(matches!(
+        cache.invalidate(&missing, NEXT),
+        Err(Error::Capacity)
+    ));
+    cache.release(&lease);
+    cache.invalidate(&missing, NEXT)?;
+    let mut late = report(NOW);
+    late.key = missing;
+    assert!(!cache.observe(late, NEXT)?);
     Ok(())
 }
