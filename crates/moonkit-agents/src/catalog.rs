@@ -21,6 +21,7 @@ pub enum Agent {
     Kiro,
     MinimaxCode,
     Muse,
+    Omp,
     Openclaw,
     Opencode,
     Openhands,
@@ -44,6 +45,7 @@ impl Agent {
             Self::Kiro => "kiro",
             Self::MinimaxCode => "minimax-code",
             Self::Muse => "muse",
+            Self::Omp => "omp",
             Self::Openclaw => "openclaw",
             Self::Opencode => "opencode",
             Self::Openhands => "openhands",
@@ -67,6 +69,7 @@ impl Agent {
             | Self::Gemini
             | Self::Kimi
             | Self::Muse
+            | Self::Omp
             | Self::Opencode
             | Self::Pi
             | Self::Openclaw
@@ -90,6 +93,7 @@ impl Agent {
             Self::Kiro => &["acp-kiro"],
             Self::MinimaxCode => &["acp-minimax-code"],
             Self::Muse => &["acp-muse"],
+            Self::Omp => &["acp-omp"],
             Self::Openclaw => &["acp-openclaw"],
             Self::Opencode => &["acp-opencode", "opencode"],
             Self::Openhands => &["acp-openhands"],
@@ -135,6 +139,7 @@ impl Agent {
             "codex" => Some(Self::Codex),
             "copilot" | "github-copilot" | "ghcs" => Some(Self::Copilot),
             "kimi" | "kimi-code" => Some(Self::Kimi),
+            "omp" => Some(Self::Omp),
             "opencode" | "opencode2" | "open-code" => Some(Self::Opencode),
             "pi" | "pi-bolt" | "pig" => Some(Self::Pi),
             _ => None,
@@ -178,7 +183,7 @@ impl FromStr for Agent {
 
 use Agent::{
     Antigravity, Augment, Claude, Codex, Copilot, FastAgent, Gemini, Kimi, Kiro, MinimaxCode, Muse,
-    Openclaw, Opencode, Openhands, Pi, Stakpak,
+    Omp, Openclaw, Opencode, Openhands, Pi, Stakpak,
 };
 
 const SHEPRD: &[Agent] = &[
@@ -189,6 +194,7 @@ const SHEPRD: &[Agent] = &[
     Gemini,
     Kimi,
     Muse,
+    Omp,
     Opencode,
     Pi,
 ];
@@ -200,6 +206,7 @@ const MOLTIS: &[Agent] = &[
     Gemini,
     Kimi,
     Muse,
+    Omp,
     Opencode,
     Pi,
     Augment,
@@ -283,6 +290,7 @@ impl Entry {
             Kiro => "Kiro",
             MinimaxCode => "MiniMax Code",
             Muse => "Muse Code",
+            Omp => "OMP",
             Openclaw => "OpenClaw",
             Opencode => "OpenCode",
             Openhands => "OpenHands",
@@ -303,8 +311,8 @@ impl Entry {
             Codex => &["codex-cli", "codex_cli"],
             Gemini => &["gemini-cli", "gemini_cli"],
             Kimi => &["kimi-cli", "kimi_cli"],
-            Augment | Copilot | FastAgent | Kiro | MinimaxCode | Muse | Openclaw | Opencode
-            | Openhands | Pi | Stakpak => &[],
+            Augment | Copilot | FastAgent | Kiro | MinimaxCode | Muse | Omp | Openclaw
+            | Opencode | Openhands | Pi | Stakpak => &[],
         }
     }
 }

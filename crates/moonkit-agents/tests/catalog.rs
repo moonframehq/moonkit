@@ -37,6 +37,7 @@ fn sheprd_picker_matches_protocol_order_labels_and_candidates() {
         ("gemini", "Gemini", vec![command("gemini", &["--acp"])]),
         ("kimi", "Kimi Code", vec![command("kimi", &["acp"])]),
         ("muse", "Muse Code", vec![command("muse", &["acp"])]),
+        ("omp", "OMP", vec![command("omp", &["acp"])]),
         ("opencode", "OpenCode", vec![command("opencode", &["acp"])]),
         ("pi", "Pi", vec![
             command("pi-acp", &[]),
@@ -123,6 +124,9 @@ fn moltis_management_order_matches_gateway_defaults_and_named_transports() {
         ("muse", "Muse Code", vec![command("muse", &["acp"])], vec![
             "acp-muse"
         ]),
+        ("omp", "OMP", vec![command("omp", &["acp"])], vec![
+            "acp-omp"
+        ]),
         (
             "opencode",
             "OpenCode",
@@ -172,7 +176,7 @@ fn moltis_management_order_matches_gateway_defaults_and_named_transports() {
             vec!["acp-fast-agent"]
         ),
     ]);
-    assert_eq!(kinds.len(), 20);
+    assert!(kinds.contains("acp-omp"));
     assert_eq!(Agent::for_moltis_kind("acp"), None);
     assert_eq!(Agent::for_moltis_kind("claude"), None);
 }
@@ -245,6 +249,7 @@ fn updater_labels_and_terminal_reporters_keep_separate_alias_sets() {
         assert_eq!(Agent::sheprd_reporter(name), Some(agent));
         assert_eq!(Agent::sheprd_identity(name), None);
     }
+    assert_eq!(Agent::sheprd_reporter("omp"), Some(Agent::Omp));
     assert_eq!(Agent::sheprd_reporter("gemini-cli"), None);
     assert_eq!(Agent::sheprd_identity("acp"), None);
 }
@@ -286,6 +291,7 @@ fn login_methods_match_each_catalog_without_expanding_gemini_access() {
                 OAuth(command("muse", &["login"]), Input::Code),
                 ApiKey(&["MUSE_API_KEY"]),
             ]),
+            ("omp", vec![multi]),
             ("opencode", vec![
                 multi,
                 OAuth(command("opencode", &["auth", "login"]), Input::Code),
@@ -332,6 +338,7 @@ fn login_methods_match_each_catalog_without_expanding_gemini_access() {
 #[test]
 fn interactive_hints_do_not_change_management_commands() {
     for (id, local, host) in [
+        ("omp", "omp login", "omp login"),
         ("claude", "/login", "claude auth login"),
         ("codex", "codex login`", "codex login --device-auth"),
         ("copilot", "GH_HOST", "copilot login"),

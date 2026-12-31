@@ -44,6 +44,7 @@ impl Entry {
             | Agent::Kiro
             | Agent::MinimaxCode
             | Agent::Muse
+            | Agent::Omp
             | Agent::Openclaw
             | Agent::Opencode
             | Agent::Openhands
@@ -58,6 +59,7 @@ impl Entry {
             | Agent::Kiro
             | Agent::MinimaxCode
             | Agent::Muse
+            | Agent::Omp
             | Agent::Openclaw
             | Agent::Opencode
             | Agent::Openhands
@@ -94,6 +96,7 @@ impl Entry {
             | Agent::Kiro
             | Agent::MinimaxCode
             | Agent::Muse
+            | Agent::Omp
             | Agent::Openclaw
             | Agent::Opencode
             | Agent::Openhands
@@ -120,6 +123,7 @@ impl Entry {
             Agent::Kiro => &[const { Agent::Kiro.program() }],
             Agent::MinimaxCode => &[const { Agent::MinimaxCode.program() }],
             Agent::Muse => &[const { Agent::Muse.program() }],
+            Agent::Omp => &[const { Agent::Omp.program() }],
             Agent::Openclaw => &[const { Agent::Openclaw.program() }],
             Agent::Opencode => &[const { Agent::Opencode.program() }],
             Agent::Openhands => &[const { Agent::Openhands.program() }],
@@ -151,6 +155,7 @@ impl Entry {
             | Agent::Kiro
             | Agent::MinimaxCode
             | Agent::Muse
+            | Agent::Omp
             | Agent::Openclaw
             | Agent::Openhands
             | Agent::Stakpak => None,

@@ -176,10 +176,12 @@ fn windows_installer_folders_and_suffixes_are_caller_specific() {
     root.install("bin/agy.cmd");
     let agy = root.install("Local/agy/bin/agy.exe");
     let muse = root.install("Local/Programs/muse/muse.cmd");
+    let omp = root.install("Local/omp/omp.exe");
     let sheprd = root.install("Local/Programs/Herdr UI/sheprd.exe");
     let acp = vars.search(Policy::SheprdAcp);
     assert_eq!(acp.resolve("agy"), Some(agy));
     assert_eq!(acp.find("muse"), Some(muse));
+    assert_eq!(acp.find("omp"), Some(omp));
     assert_eq!(vars.search(Policy::SheprdClient).find("muse"), None);
     assert_eq!(
         vars.search(Policy::Moonframe).resolve("sheprd"),
