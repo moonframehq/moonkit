@@ -69,7 +69,7 @@ intended consumers, including those that have yet to adopt a crate.
 | 4 | `moonkit-agents` | The coding agents: names, start commands, sign-in | `sheprd-chat-protocol`, Moltis `external-agents` | all three |
 | 5 | `moonkit-transcripts` | Reading the sessions agents leave on disk | `moonframe-past`, `sheprd-traces` | all three |
 | 6 | `moonkit-mcp` | MCP messages and a connection's lifecycle, without I/O | `sheprd-mcp` | all three |
-| 7 | `moonkit-oauth` | PKCE, discovery and token requests, without I/O | `sheprd-mcp`, `moltis-oauth` | all three |
+| here, not adopted | `moonkit-oauth` | PKCE, the loopback callback, discovery and token requests, without I/O | Moonmail, then `sheprd-mcp` and `moltis-oauth` | all three |
 | 8 | `moonkit-credentials` | Secrets in the system's keyring | `sheprd-credentials` | Sheprd, Moonframe |
 | 9 | `moonkit-usage` | What agents' plans have left, and what they cost | `sheprd-usage` | Sheprd, Moonframe |
 | 10 | `moonkit-git` | Git status, diffs and checkpoints | `sheprd-vcs` | Sheprd, Moonframe |
