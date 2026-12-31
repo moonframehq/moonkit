@@ -16,7 +16,7 @@ pub enum Policy {
     Moonframe,
     /// Agent management, including asdf. Keeps duplicates.
     SheprdClient,
-    /// As for the client, plus Windows agy and muse installers.
+    /// As for the client, plus Windows agy, muse and omp installers.
     SheprdAcp,
     /// Service discovery. Skip additions already present, retaining inherited duplicates.
     Moltis,
@@ -75,6 +75,7 @@ impl Environment {
             extra.extend(search.agy_bin());
             if let Some(local) = &self.local_app_data {
                 extra.push(local.join("Programs").join("muse"));
+                extra.push(local.join("omp"));
             }
         }
         if cfg!(unix) {
