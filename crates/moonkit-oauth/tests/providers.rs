@@ -2,7 +2,10 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use {
-    moonkit_oauth::{Client, Discovery, Entropy, Error, Loopback, Registration, Server, SignIn},
+    moonkit_oauth::{
+        Callback, Client, Discovery, Entropy, Error, Grant, Loopback, Registration, Server, SignIn,
+        Tokens, UnixMillis,
+    },
     url::Url,
 };
 
@@ -89,6 +92,7 @@ fn endpoint_queries_cannot_override_protocol_fields() {
         ("auth", "resource"),
         ("auth", "redirect_uri"),
         ("token", "resource"),
+        ("token", "res%6furce"),
         ("token", "code_verifier"),
         ("token", "refresh_token"),
         ("token", "client_secret"),
@@ -153,6 +157,16 @@ fn registration_and_sign_in_validate_caller_supplied_redirects() {
 }
 
 #[test]
+fn registration_requires_a_string_to_authorize_sending_a_secret() {
+    let body = br#"{
+        "client_id":"id",
+        "client_secret":"s",
+        "token_endpoint_auth_method":{"client_secret_post":null}
+    }"#;
+    assert!(Registration::decode(201, body).is_err());
+}
+
+#[test]
 fn registration_only_sends_secrets_using_an_explicitly_supported_method() {
     for method in ["none", "client_secret_basic", "private_key_jwt", "unknown"] {
         let body = format!(
@@ -172,6 +186,57 @@ fn registration_only_sends_secrets_using_an_explicitly_supported_method() {
     let body=br#"{"client_id":"id","client_secret":"s","token_endpoint_auth_method":"client_secret_post"}"#;
     let client = Registration::decode(201, body).unwrap();
     assert!(client.secret().is_some());
+}
+
+#[test]
+fn a_discovered_grant_can_switch_resources_without_changing_the_token_endpoint() {
+    let metadata = METADATA.replace("/token\"", "/token?tenant=one\"").replace(
+        '{',
+        r#"{"protected_resources":["urn:mail","https://API.example:443/%2fa?x=1"],"#,
+    );
+    let found = Discovery::decode(ISSUER, 200, metadata.as_bytes()).unwrap();
+    let resources = found.resources().unwrap();
+    let client = Registration::decode(
+        201,
+        br#"{"client_id":"id","token_endpoint_auth_method":"none"}"#,
+    )
+    .unwrap();
+    let sign_in = SignIn {
+        client: client.clone(),
+        resources: resources.to_vec(),
+        ..request()
+    };
+    let pending = sign_in.start(found.server(), entropy()).unwrap();
+    let state = pending
+        .url()
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1;
+    let target = format!("/cb?state={state}&code=c&iss={ISSUER}");
+    let Some(Callback::Code(code)) = pending.callback(&target) else {
+        panic!("expected an authorization code");
+    };
+    let exchange = pending.exchange_for(&code, &resources[..1]).unwrap();
+    let tokens = Tokens::decode(
+        200,
+        br#"{"access_token":"a","refresh_token":"r","token_type":"Bearer"}"#,
+    )
+    .unwrap();
+    let grant = Grant::new(tokens, UnixMillis(0), &[]).unwrap();
+    let refresh = grant.refresh_for(found.server(), &client, &[], &resources[1..]);
+    for (form, selected) in [
+        (exchange, "urn:mail"),
+        (refresh, "https://API.example:443/%2fa?x=1"),
+    ] {
+        assert_eq!(form.url().as_str(), "https://api.example/token?tenant=one");
+        assert!(
+            form.pairs()
+                .filter(|(key, _)| *key == "resource")
+                .eq([("resource", selected)])
+        );
+        assert!(!form.pairs().any(|(key, _)| key == "client_secret"));
+    }
 }
 
 #[test]

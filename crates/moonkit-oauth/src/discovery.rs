@@ -158,7 +158,10 @@ impl Registration<'_> {
     /// Accepts public clients and explicit client_secret_post registrations.
     /// An omitted method defaults to HTTP Basic (RFC 7591), which forms cannot express.
     pub fn decode(status: u16, body: &[u8]) -> Result<Client> {
+        // A unit enum also accepts {"client_secret_post":null}. Only a method
+        // name in the wire format can authorize sending the client secret.
         #[derive(Deserialize, Default)]
+        #[serde(field_identifier)]
         enum Method {
             #[serde(rename = "none")]
             Public,
