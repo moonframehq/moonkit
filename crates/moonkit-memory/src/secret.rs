@@ -11,8 +11,6 @@
 /// fewest characters that follow.
 const TOKENS: &[(&str, usize)] = &[
     ("AIza", 30),
-    ("AKIA", 16),
-    ("ASIA", 16),
     ("eyJhbGciOi", 8),
     ("ghp_", 12),
     ("gho_", 12),
@@ -25,6 +23,13 @@ const TOKENS: &[(&str, usize)] = &[
     ("xoxb-", 10),
     ("xoxp-", 10),
 ];
+
+/// How the id of an AWS key starts. Capitals and digits alone follow it, as
+/// `asia-northeast1-docker` is a place.
+const AWS: &[&str] = &["AKIA", "ASIA"];
+
+/// The capitals and digits that follow one of [`AWS`].
+const AWS_REST: usize = 16;
 
 /// How the name of a setting that holds a credential ends, in lowercase and
 /// with `_` for `-`.
@@ -86,7 +91,9 @@ const LONGEST: usize = 128;
 /// Code and templates are not values: `password: String`, `$PASSWORD`,
 /// `<your password>` and `read_password()`. Where the text may be code or
 /// prose, as in `password = secret` or `password: see below`, an unquoted
-/// value needs a digit or a symbol, or to end its line after a `:`.
+/// value needs a digit or a symbol, or to end its line after a `:`. Ending
+/// its line is not enough after words and a bare `secret:`, as in
+/// `Grandma's secret: cinnamon`.
 ///
 /// It is a backstop against keeping one by accident. A credential that looks
 /// like any other text, or like code, goes unseen.
@@ -110,8 +117,24 @@ fn quote(c: char) -> bool {
     matches!(c, '"' | '\'' | '`')
 }
 
+/// Whether `piece`, made of name characters, starts with the id of an AWS key.
+fn aws(piece: &str) -> bool {
+    AWS.iter().any(|start| {
+        piece
+            .strip_prefix(start)
+            .and_then(|rest| rest.get(..AWS_REST))
+            .is_some_and(|id| {
+                id.chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            })
+    })
+}
+
 /// Whether `piece`, made of name characters, is a token.
 fn token(piece: &str) -> bool {
+    if aws(piece) {
+        return true;
+    }
     TOKENS.iter().any(|(start, fewest)| {
         let Some((head, rest)) = piece.split_at_checked(start.len()) else {
             return false;
@@ -191,6 +214,8 @@ enum Kind {
     Setting,
     /// `password:`, of YAML, JSON, prose or code.
     Field,
+    /// `secret:` after other words, as in `Grandma's secret: cinnamon`.
+    Prose,
     /// `password =`, `:=` or `=>`, which is code or prose.
     Code,
 }
@@ -212,7 +237,7 @@ fn assigned(text: &str) -> bool {
             .find(|mark| rest.starts_with(mark))
             .unwrap_or("=");
         from = at + mark.len();
-        let Some(name) = name_before(before) else {
+        let Some((lead, name)) = name_before(before) else {
             continue;
         };
         // In a setting, the value is one whatever it looks like. Elsewhere it
@@ -222,6 +247,9 @@ fn assigned(text: &str) -> bool {
         let kind = match mark {
             "=" if capitals => Kind::Variable,
             "=" if tight => Kind::Setting,
+            ":" if !capitals && name.eq_ignore_ascii_case("secret") && follows_words(lead) => {
+                Kind::Prose
+            },
             ":" => Kind::Field,
             _ => Kind::Code,
         };
@@ -233,15 +261,25 @@ fn assigned(text: &str) -> bool {
     false
 }
 
-/// The credential's name that `before` ends with. Only space and a quote may
-/// follow it: `(API_KEY): the key` is prose.
-fn name_before(before: &str) -> Option<&str> {
+/// Whether the line that `lead` ends in has a word already.
+fn follows_words(lead: &str) -> bool {
+    lead.chars()
+        .rev()
+        .take_while(|&c| c != '\n')
+        .any(char::is_alphanumeric)
+}
+
+/// The credential's name that `before` ends with, after what leads to it. Only
+/// space and a quote may follow it: `(API_KEY): the key` is prose.
+fn name_before(before: &str) -> Option<(&str, &str)> {
     let before = before.trim_end_matches([' ', '\t']);
     let before = before.strip_suffix(quote).unwrap_or(before);
     // As in JSON that is itself in a string.
     let before = before.strip_suffix('\\').unwrap_or(before);
     let start = before.trim_end_matches(name_char).len();
-    before.get(start..).filter(|name| credential(name))
+    before
+        .split_at_checked(start)
+        .filter(|(_, name)| credential(name))
 }
 
 /// Whether what follows a separator is a credential. A quoted one may start on
@@ -284,7 +322,7 @@ fn gives(after: &str, name: &str, kind: Kind) -> bool {
     let value = bare(word);
     let given = match kind {
         Kind::Variable => filled(value),
-        Kind::Setting | Kind::Field | Kind::Code => literal(value),
+        Kind::Setting | Kind::Field | Kind::Prose | Kind::Code => literal(value),
     };
     if !given {
         return false;
@@ -298,7 +336,7 @@ fn gives(after: &str, name: &str, kind: Kind) -> bool {
     }
     let marked = value
         .chars()
-        .any(|c| c.is_ascii_digit() || !(c.is_alphabetic() || matches!(c, '_' | '.' | '-')));
+        .any(|c| c.is_ascii_digit() || !(c.is_alphabetic() || in_word(c)));
     // As a line of YAML does, and a sentence or a line of code does not.
     let ends_line = || {
         let rest = rest.trim_start_matches([' ', '\t']);
@@ -307,6 +345,11 @@ fn gives(after: &str, name: &str, kind: Kind) -> bool {
             && (rest.is_empty() || rest.starts_with(['\r', '\n']))
     };
     marked || kind == Kind::Field && ends_line()
+}
+
+/// Whether `c` may be in a word or a name beside letters, as in `don't`.
+fn in_word(c: char) -> bool {
+    matches!(c, '_' | '.' | '-' | '\'' | '\u{2019}')
 }
 
 /// Whether the quoted value at the start of `value` is a credential. It may be

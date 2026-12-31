@@ -26,7 +26,7 @@
 //! let query = Query::new("how to nextest?").expect("it has words");
 //! let tries: Vec<String> = query.tries().collect();
 //! assert_eq!(tries, [
-//!     r#""how"* AND "to"* AND "nextest"*"#,
+//!     r#""how"* "to"* "nextest"*"#,
 //!     r#""how"* OR "to"* OR "nextest"*"#,
 //! ]);
 //! ```

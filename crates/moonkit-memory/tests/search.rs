@@ -102,6 +102,15 @@ fn search_syntax_is_only_text() {
 }
 
 #[test]
+fn a_symbol_the_index_leaves_out_does_not_loosen_a_search() {
+    let db = notes(&["likes tea", "likes coffee"]);
+    // Rust counts these as letters, and FTS5 does not.
+    for text in ["likes tea \u{1f170}", "\u{24d0} likes tea"] {
+        assert_eq!(search(&db, text), ["likes tea"], "{text}");
+    }
+}
+
+#[test]
 fn text_without_a_word_is_no_query() {
     for text in ["", "  !! ", "___", "*", "\u{301}"] {
         assert_eq!(Query::new(text), None, "{text:?}");
