@@ -20,6 +20,24 @@ if let Some(Recipe::Native { binary, .. }) = entry.unix_recipe() {
 }
 ```
 
+## Choosing an agent for a new chat
+
+[select_agent] checks the last explicit choice against agents available on
+the current host. Hosts persist that choice and supply their own agent order.
+Sheprd uses [Selection::agent] for its standard launcher and applies plan
+usage suggestions separately. Moonframe uses [Selection::preferred] to offer
+only an available preference to the composer, which has its own default.
+
+```rust
+use moonkit_agents::{Selection, select_agent};
+
+let saved = Some("pi");
+let away = select_agent(saved, ["codex"]);
+assert_eq!(away, Some(Selection::Fallback("codex")));
+let home = select_agent(saved, ["codex", "pi"]);
+assert_eq!(home, Some(Selection::Preferred("pi")));
+```
+
 ## Consumer mapping
 
 | Existing consumer | Moonkit API and adoption rule |

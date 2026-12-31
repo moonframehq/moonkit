@@ -9,7 +9,7 @@ Moonframe to use them.
 | Crate | What it does |
 | --- | --- |
 | [`moonkit-agent-talk`](crates/moonkit-agent-talk) | What coding agents, their sub-agents and you say to each other, read from Claude Code's and Codex's logs, and a clock to replay it |
-| [`moonkit-agents`](crates/moonkit-agents) | Coding agent names, aliases, launch and sign-in commands, and pinned install recipes for each platform |
+| [`moonkit-agents`](crates/moonkit-agents) | Coding agent selection, names, aliases, launch and sign-in commands, and pinned install recipes for each platform |
 | [`moonkit-daytona`](crates/moonkit-daytona) | Daytona sandbox requests, replies and readiness for blocking and async clients |
 | [`moonkit-exec`](crates/moonkit-exec) | Remote commands for paired nodes and Simple Worker, with argument, environment and timeout checks and replies |
 | [`moonkit-host`](crates/moonkit-host) | Finding installed programs for desktop apps, services and SSH sessions using each caller's search order |
