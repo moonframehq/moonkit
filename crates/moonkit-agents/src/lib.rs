@@ -6,6 +6,7 @@ mod error;
 mod install;
 mod launch;
 mod login;
+mod preference;
 
 pub use {
     catalog::{Agent, Catalog, Entry},
@@ -14,4 +15,5 @@ pub use {
     install::{Adapter, Binary, Npm, Package, Recipe},
     launch::{Command, Programs},
     login::{Input, Method},
+    preference::{Selection, select_agent},
 };
