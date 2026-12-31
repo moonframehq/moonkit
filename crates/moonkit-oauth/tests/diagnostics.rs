@@ -3,7 +3,8 @@
 
 use {
     moonkit_oauth::{
-        Client, Discovery, Error, Grant, Loopback, Registration, SignIn, Tokens, UnixMillis,
+        Client, Discovery, Entropy, Error, Grant, Loopback, Registration, SignIn, Tokens,
+        UnixMillis,
     },
     std::error::Error as _,
 };
@@ -32,7 +33,7 @@ fn a_json_type_mismatch_never_echoes_the_input_in_diagnostics() {
 }
 
 #[test]
-fn debug_omits_endpoint_queries_login_hints_and_extra_values() {
+fn debug_omits_urls_login_hints_and_extra_values_throughout_sign_in() {
     let body = br#"{"issuer":"https://issuer.example",
         "authorization_endpoint":"https://issuer.example/auth?tenant=synthetic-private",
         "registration_endpoint":"https://issuer.example/register?tenant=synthetic-private",
@@ -41,7 +42,9 @@ fn debug_omits_endpoint_queries_login_hints_and_extra_values() {
     let server = found.server();
     let request = SignIn {
         client: Client::public("id").unwrap(),
-        redirect: Loopback::Ipv4.redirect(4567, "/cb").unwrap(),
+        redirect: Loopback::Ipv4
+            .redirect(4567, "/cb/synthetic-private")
+            .unwrap(),
         scopes: vec![],
         resources: vec![],
         login_hint: Some(SECRET.into()),
@@ -56,6 +59,13 @@ fn debug_omits_endpoint_queries_login_hints_and_extra_values() {
     let form = grant.refresh(server, &request.client, &[]);
     assert!(form.url().as_str().contains(SECRET));
     assert!(!format!("{found:?} {server:?} {request:?} {form:?}").contains(SECRET));
+    let pending = request
+        .start(server, Entropy {
+            verifier: [1; 32],
+            state: [2; 32],
+        })
+        .unwrap();
+    assert!(!format!("{pending:?} {pending:#?}").contains(SECRET));
 }
 
 #[test]

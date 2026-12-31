@@ -154,10 +154,9 @@ pub struct Pending {
 
 impl fmt::Debug for Pending {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Not the URL, which has the state.
+        // The authorization URL contains state and the callback path can identify the session.
         f.debug_struct("Pending")
             .field("client", &self.client)
-            .field("redirect", &self.redirect.as_str())
             .finish_non_exhaustive()
     }
 }
