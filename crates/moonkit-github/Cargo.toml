@@ -21,6 +21,7 @@ async = ["dep:async-trait"]
 
 [dependencies]
 async-trait = { optional = true, workspace = true }
+getrandom.workspace = true
 moonkit-time.workspace = true
 rusqlite = { optional = true, workspace = true }
 serde = { features = ["rc"], workspace = true }

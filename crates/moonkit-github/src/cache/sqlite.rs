@@ -2,7 +2,7 @@ use {
     crate::{
         Cache, Error, Result, Store,
         cache::{Entry, MAX_BYTES, MAX_PULLS},
-        store::private_file,
+        store::private_options,
     },
     rusqlite::{Connection, TransactionBehavior},
     std::{
@@ -25,7 +25,13 @@ impl SqliteStore {
     /// Creates a private database in an existing app-owned directory.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        private_file(path)?;
+        // Closing any ordinary descriptor for an existing SQLite inode can
+        // drop this process's POSIX locks, including on other connections.
+        match private_options().create_new(true).open(path) {
+            Ok(_) => {},
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {},
+            Err(e) => return Err(e.into()),
+        }
         Self::new(Connection::open(path)?)
     }
 

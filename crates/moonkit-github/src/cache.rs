@@ -1,11 +1,13 @@
 //! Decisions shared by blocking, async and in-process callers.
+mod entry;
+use entry::Entry;
 #[cfg(feature = "sqlite")]
 pub(crate) mod sqlite;
 
 use {
     crate::{
         Account, Budget, Error, Field, Key, Limit, Report, Resource, Result, Scope, Snapshot,
-        State, UnixMillis, budget::Limits,
+        UnixMillis, budget::Limits,
     },
     serde::{Deserialize, Serialize},
     std::sync::Arc,
@@ -39,9 +41,19 @@ impl Lease {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Claim {
+    // Independent stores and rolled-back transactions can issue the same
+    // generation. A random identifier binds a lease to its exact claim.
+    #[serde(default)]
+    id: [u8; 16],
     generation: u64,
     expires: UnixMillis,
     superseded: bool,
+}
+
+impl Claim {
+    fn matches(&self, lease: &Lease) -> bool {
+        self.generation == lease.claim.generation && self.id == lease.claim.id
+    }
 }
 
 /// Only the holder of `Fetch` should ask GitHub. Other readers can display
@@ -50,6 +62,7 @@ struct Claim {
 #[must_use]
 pub enum Refresh {
     Fresh,
+    /// Wait for a rate limit or a future observation cutoff, then retry.
     Paused(UnixMillis),
     InFlight(UnixMillis),
     Fetch(Lease),
@@ -69,29 +82,6 @@ impl Invalidation {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Entry {
-    key: Key,
-    snapshot: Option<Arc<Snapshot>>,
-    #[serde(skip)]
-    bytes: usize,
-    claim: Option<Claim>,
-    invalidated: Option<Invalidation>,
-}
-
-impl Entry {
-    fn available(&self, now: UnixMillis) -> Option<&Snapshot> {
-        self.snapshot.as_deref().filter(|snapshot| {
-            let age = now.0.saturating_sub(snapshot.summary.observed.0);
-            (0..RETAIN_MS).contains(&age)
-        })
-    }
-
-    fn active(&self, now: UnixMillis) -> Option<&Claim> {
-        self.claim.as_ref().filter(|claim| claim.expires > now)
-    }
-}
-
 /// One bounded cache. Use [`Self::encode`] and [`Self::decode`] to persist
 /// it from an app's own store. Network calls belong outside transactions.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -106,6 +96,7 @@ struct Saved<E, L> {
     version: u32,
     generation: u64,
     entries: E,
+    #[serde(flatten)]
     limits: L,
 }
 
@@ -148,7 +139,8 @@ impl Cache {
     }
 
     fn validate(&mut self) -> Result<()> {
-        if self.entries.len() > MAX_PULLS || self.limits.len() > 512 {
+        self.limits.validate()?;
+        if self.entries.len() > MAX_PULLS {
             return Err(Error::Capacity);
         }
         let mut keys = std::collections::HashSet::new();
@@ -163,6 +155,7 @@ impl Cache {
                 return Err(Error::Invalid("cache entry"));
             }
             if let Some(snapshot) = &entry.snapshot {
+                entry.validate(snapshot)?;
                 entry.bytes = serde_json::to_vec(snapshot)?.len();
                 remaining = remaining.checked_sub(entry.bytes).ok_or(Error::Capacity)?;
             }
@@ -206,13 +199,7 @@ impl Cache {
             self.entries.swap_remove(oldest);
         }
         let i = self.entries.len();
-        self.entries.push(Entry {
-            key: key.clone(),
-            snapshot: None,
-            bytes: 0,
-            claim: None,
-            invalidated: None,
-        });
+        self.entries.push(Entry::new(key.clone()));
         Ok(&mut self.entries[i])
     }
 
@@ -241,14 +228,7 @@ impl Cache {
         now: UnixMillis,
     ) -> Option<Refresh> {
         if let Some(entry) = self.entries.iter().find(|e| &e.key == key) {
-            let cutoff = entry
-                .invalidated
-                .map_or(since, |mark| mark.cutoff().max(since));
-            if !matches!(entry.invalidated, Some(Invalidation::Pending(_)))
-                && entry
-                    .available(now)
-                    .is_some_and(|s| s.covers(fields, cutoff))
-            {
+            if entry.fresh(fields, since, now) {
                 return Some(Refresh::Fresh);
             }
             if let Some(claim) = entry.active(now) {
@@ -257,11 +237,32 @@ impl Cache {
         }
         self.budget(key.scope.account(), resource, now)
             .paused_until
+            .max((since > now).then_some(since))
             .map(Refresh::Paused)
     }
 
+    pub(crate) fn shared_since(&self, key: &Key, since: UnixMillis) -> Result<UnixMillis> {
+        let Some(mark) = self
+            .entries
+            .iter()
+            .find(|e| &e.key == key)
+            .and_then(|e| e.invalidated)
+        else {
+            return Ok(since);
+        };
+        let after = mark
+            .cutoff()
+            .0
+            .checked_add(1)
+            .ok_or(Error::Invalid("time"))?;
+        Ok(since.max(UnixMillis(after)))
+    }
+
     pub(crate) fn claim(&mut self, key: &Key, now: UnixMillis) -> Result<Refresh> {
+        let mut id = [0; 16];
+        getrandom::fill(&mut id)?;
         let claim = Claim {
+            id,
             superseded: false,
             generation: self.generation.checked_add(1).ok_or(Error::Capacity)?,
             expires: UnixMillis(now.0.checked_add(LEASE_MS).ok_or(Error::Invalid("time"))?),
@@ -277,12 +278,11 @@ impl Cache {
 
     /// Release a failed or cancelled read. A superseded lease has no effect.
     pub fn release(&mut self, lease: &Lease) {
-        if let Some(entry) = self.entries.iter_mut().find(|e| {
-            e.key == lease.key
-                && e.claim
-                    .as_ref()
-                    .is_some_and(|c| c.generation == lease.claim.generation)
-        }) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.key == lease.key && e.claim.as_ref().is_some_and(|c| c.matches(lease)))
+        {
             entry.claim = None;
         }
     }
@@ -293,13 +293,7 @@ impl Cache {
     /// entry bound and eviction policy with snapshots. Returns
     /// [`Error::Capacity`] if every slot is held by an active reader.
     pub fn invalidate(&mut self, key: &Key, now: UnixMillis) -> Result<()> {
-        let entry = self.entry(key, now)?;
-        let cutoff = entry.invalidated.map_or(now, |mark| mark.cutoff().max(now));
-        entry.invalidated = Some(Invalidation::Pending(cutoff));
-        // A push may race the read in the same millisecond.
-        if let Some(claim) = &mut entry.claim {
-            claim.superseded = true;
-        }
+        self.entry(key, now)?.invalidate(now);
         Ok(())
     }
 
@@ -313,7 +307,7 @@ impl Cache {
             .iter()
             .find(|entry| entry.key == lease.key)
             .and_then(|entry| entry.active(now))
-            .filter(|claim| claim.generation == lease.claim.generation)
+            .filter(|claim| claim.matches(lease))
         else {
             return Ok(false);
         };
@@ -338,42 +332,11 @@ impl Cache {
             return Ok(false);
         }
         let entry = self.entry(&report.key, now)?;
-        if entry
-            .invalidated
-            .map(Invalidation::cutoff)
-            .is_some_and(|at| {
-                report.observed < at || (origin == Origin::Shared && report.observed == at)
-            })
-        {
+        let Some(snapshot) = entry.merge(report, now, origin) else {
             return Ok(false);
-        }
-        // Expiry hides the snapshot but does not make it safe to reopen a
-        // confirmed merge or accept a replay after a clock adjustment.
-        let snapshot = match entry.snapshot.as_deref() {
-            Some(old)
-                if old.summary.value.updated_at > report.summary.updated_at
-                    || (old.summary.value.state == State::Merged
-                        && report.summary.state != State::Merged) =>
-            {
-                return Ok(false);
-            },
-            Some(old)
-                if old.summary.observed > report.observed
-                    || (origin == Origin::Shared && old.summary.observed == report.observed) =>
-            {
-                let Some(filled) = old.backfill(report) else {
-                    return Ok(false);
-                };
-                filled
-            },
-            _ => Snapshot::merge(entry.available(now), report),
         };
-        let snapshot = Arc::new(snapshot);
         entry.bytes = serde_json::to_vec(&snapshot)?.len();
         entry.snapshot = Some(Arc::clone(&snapshot));
-        entry.invalidated = entry
-            .invalidated
-            .map(|mark| Invalidation::Refreshed(mark.cutoff()));
 
         // A burst of large descriptions can reach the byte limit before
         // the count limit. Drop data, never the in-flight claim for it.

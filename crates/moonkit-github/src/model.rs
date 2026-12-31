@@ -165,28 +165,54 @@ pub struct Report {
     pub description: Option<String>,
 }
 
-impl Report {
-    pub(crate) fn validate(&self, now: UnixMillis) -> Result<()> {
-        if !valid(&self.source) || !valid(&self.summary.head_oid) || self.observed > now {
-            return Err(Error::Invalid("observation"));
+// GitHub timestamps can be ahead of the receiving computer. Bound the
+// difference against receipt, not request start (a PR can change in flight).
+const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
+
+impl Summary {
+    pub(crate) fn same_revision(&self, other: &Self) -> bool {
+        self.head_oid == other.head_oid
+            && self.base_branch == other.base_branch
+            && self.updated_at == other.updated_at
+            && self.state == other.state
+    }
+
+    fn validate(&self, received: UnixMillis) -> Result<()> {
+        if !valid(&self.head_oid) || self.updated_at.0 > received.0.saturating_add(CLOCK_SKEW_MS) {
+            return Err(Error::Invalid("summary"));
         }
-        let summary = &self.summary;
-        if summary.title.len() > 4096
-            || summary.head_branch.len() > 1024
-            || summary.base_branch.len() > 1024
-            || self
-                .description
-                .as_ref()
-                .is_some_and(|s| s.len() > 256 * 1024)
-        {
-            return Err(Error::Capacity);
-        }
-        if let Some(Checks::Partial(items) | Checks::Complete(items)) = &self.checks
-            && (items.len() > 1000 || items.iter().any(|check| check.name.len() > 512))
+        if self.title.len() > 4096 || self.head_branch.len() > 1024 || self.base_branch.len() > 1024
         {
             return Err(Error::Capacity);
         }
         Ok(())
+    }
+}
+
+fn validate_details(checks: Option<&Checks>, description: Option<&str>) -> Result<()> {
+    if description.is_some_and(|s| s.len() > 256 * 1024) {
+        return Err(Error::Capacity);
+    }
+    if let Some(Checks::Partial(items) | Checks::Complete(items)) = checks
+        && (items.len() > 1000 || items.iter().any(|check| check.name.len() > 512))
+    {
+        return Err(Error::Capacity);
+    }
+    Ok(())
+}
+
+fn validate_observation(source: &str, observed: UnixMillis, through: UnixMillis) -> Result<()> {
+    if !valid(source) || observed > through {
+        return Err(Error::Invalid("observation"));
+    }
+    Ok(())
+}
+
+impl Report {
+    pub(crate) fn validate(&self, now: UnixMillis) -> Result<()> {
+        validate_observation(&self.source, self.observed, now)?;
+        self.summary.validate(now)?;
+        validate_details(self.checks.as_ref(), self.description.as_deref())
     }
 }
 
@@ -217,55 +243,58 @@ pub enum Field {
 }
 
 impl Snapshot {
-    /// Every requested group must have been observed on or after `since`.
+    /// Check timestamps and coverage only. Use Cache::begin or Request::route
+    /// to also account for webhooks received by this store.
     pub fn covers(&self, fields: &[Field], since: UnixMillis) -> bool {
         self.summary.observed >= since
-            && fields.iter().all(|field| match field {
-                Field::Checks | Field::CompleteChecks => self.checks.as_ref().is_some_and(|c| {
-                    c.observed >= since
-                        && (*field == Field::Checks || matches!(c.value, Checks::Complete(_)))
-                }),
-                Field::Review => self.review.as_ref().is_some_and(|r| r.observed >= since),
-                Field::Description => self
-                    .description
-                    .as_ref()
-                    .is_some_and(|d| d.observed >= since),
-            })
+            && fields
+                .iter()
+                .all(|&field| self.observed(field).is_some_and(|at| at >= since))
     }
 
-    /// A later summary may have arrived first. Only enrich the same PR
-    /// revision, keeping the original age and source of every field.
-    pub(crate) fn backfill(&self, report: Report) -> Option<Self> {
-        let current = &self.summary.value;
-        if current.head_oid != report.summary.head_oid
-            || current.base_branch != report.summary.base_branch
-            || current.updated_at != report.summary.updated_at
-            || current.state != report.summary.state
-        {
-            return None;
+    pub(crate) fn observed(&self, field: Field) -> Option<UnixMillis> {
+        match field {
+            Field::Checks => Some(self.checks.as_ref()?.observed),
+            Field::CompleteChecks => self
+                .checks
+                .as_ref()
+                .filter(|c| matches!(c.value, Checks::Complete(_)))
+                .map(|c| c.observed),
+            Field::Review => Some(self.review.as_ref()?.observed),
+            Field::Description => Some(self.description.as_ref()?.observed),
         }
-
-        let mut next = self.clone();
-        let observed = report.observed;
-        let source = &report.source;
-        // At the same instant a complete page improves a partial one.
-        if let Some(Sample {
-            observed: at,
-            value: Checks::Partial(_),
-            ..
-        }) = &next.checks
-            && *at == observed
-            && matches!(report.checks, Some(Checks::Complete(_)))
-        {
-            next.checks = None;
-        }
-        fill(&mut next.checks, report.checks, observed, source);
-        fill(&mut next.review, report.review, observed, source);
-        fill(&mut next.description, report.description, observed, source);
-        (next != *self).then_some(next)
     }
 
-    pub(crate) fn merge(previous: Option<&Self>, report: Report) -> Self {
+    pub(crate) fn validate(&self, received: UnixMillis) -> Result<()> {
+        let observed = self.summary.observed;
+        validate_observation(&self.summary.source, observed, received)?;
+        self.summary.value.validate(received)?;
+        let checks = self
+            .checks
+            .as_ref()
+            .map(|c| c.validate(observed))
+            .transpose()?;
+        let description = self
+            .description
+            .as_ref()
+            .map(|d| d.validate(observed))
+            .transpose()?;
+        if let Some(review) = &self.review {
+            review.validate(observed)?;
+        }
+        validate_details(checks, description.map(String::as_str))
+    }
+}
+
+impl<T> Sample<T> {
+    fn validate(&self, through: UnixMillis) -> Result<&T> {
+        validate_observation(&self.source, self.observed, through)?;
+        Ok(&self.value)
+    }
+}
+
+impl From<Report> for Snapshot {
+    fn from(report: Report) -> Self {
         let Report {
             observed,
             source,
@@ -275,51 +304,27 @@ impl Snapshot {
             description,
             ..
         } = report;
-        let same_head = previous.filter(|old| {
-            old.summary.value.head_oid == summary.head_oid
-                && old.summary.value.base_branch == summary.base_branch
-        });
-        let unchanged = same_head.filter(|old| old.summary.value.updated_at == summary.updated_at);
-        let sample = |value| Sample {
-            observed,
-            source: source.clone(),
-            value,
-        };
         Self {
-            checks: checks
-                .map(sample)
-                .or_else(|| same_head.and_then(|old| old.checks.clone())),
-            review: review
-                .map(|value| Sample {
-                    observed,
-                    source: source.clone(),
-                    value,
-                })
-                .or_else(|| unchanged.and_then(|old| old.review.clone())),
-            description: description
-                .map(|value| Sample {
-                    observed,
-                    source: source.clone(),
-                    value,
-                })
-                .or_else(|| unchanged.and_then(|old| old.description.clone())),
+            checks: checks.map(|value| Sample {
+                observed,
+                source: source.clone(),
+                value,
+            }),
+            review: review.map(|value| Sample {
+                observed,
+                source: source.clone(),
+                value,
+            }),
+            description: description.map(|value| Sample {
+                observed,
+                source: source.clone(),
+                value,
+            }),
             summary: Sample {
                 observed,
                 source,
                 value: summary,
             },
         }
-    }
-}
-
-fn fill<T>(slot: &mut Option<Sample<T>>, value: Option<T>, observed: UnixMillis, source: &str) {
-    if let Some(value) = value
-        && slot.as_ref().is_none_or(|old| old.observed < observed)
-    {
-        *slot = Some(Sample {
-            value,
-            observed,
-            source: source.to_owned(),
-        });
     }
 }

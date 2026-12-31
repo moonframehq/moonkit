@@ -338,13 +338,16 @@ fn three_fleet_members_agree_on_one_fetch_and_fail_over() -> Result<()> {
         let action = if me == 0 {
             routed
         } else {
-            assert_eq!(routed, Route::Forward(0));
+            assert_eq!(routed, Route::Forward {
+                owner: 0,
+                request: request.clone()
+            });
             request.route(&mut caches[0], NOW, &0, [1, 2])?
         };
         match action {
             Route::Local(Refresh::Fetch(lease)) => leases.push(lease),
             Route::Local(Refresh::InFlight(_)) => {},
-            Route::Local(Refresh::Paused(_) | Refresh::Fresh) | Route::Forward(_) => {
+            Route::Local(Refresh::Paused(_) | Refresh::Fresh) | Route::Forward { .. } => {
                 return Err(Error::Invalid("unexpected route"));
             },
         }
@@ -362,7 +365,13 @@ fn three_fleet_members_agree_on_one_fetch_and_fail_over() -> Result<()> {
     }
     assert_eq!(
         request.route(&mut caches[2], NEXT, &2, [1])?,
-        Route::Forward(1)
+        Route::Forward {
+            owner: 1,
+            request: Request {
+                since: UnixMillis(NEXT.0 + 1),
+                ..request.clone()
+            }
+        }
     );
     let Route::Local(Refresh::Fetch(lease)) = request.route(&mut caches[1], NEXT, &1, [2])? else {
         return Err(Error::Invalid("failover lease"));
@@ -547,7 +556,7 @@ fn delayed_reports_never_cross_a_webhook_head_base_or_revision_change() -> Resul
     let mut different_base = report(RESET);
     different_base.summary.base_branch = "release".into();
     let mut different_revision = report(RESET);
-    different_revision.summary.updated_at = NEXT;
+    different_revision.summary.updated_at = UnixMillis(NOW.0 - 1);
     for other in [different_head, different_base, different_revision] {
         assert!(!cache.observe(other, RESET)?);
     }
@@ -596,3 +605,237 @@ fn a_webhook_cannot_displace_an_active_claim() -> Result<()> {
     assert!(!cache.observe(late, NEXT)?);
     Ok(())
 }
+
+#[test]
+fn a_follower_forwards_its_strict_webhook_cutoff_to_an_uninformed_owner() -> Result<()> {
+    use moonkit_github::{Request, Route};
+    let mut follower = Cache::default();
+    let mut owner = Cache::default();
+    follower.observe(report(NOW), NOW)?;
+    follower.invalidate(&key(), NEXT)?;
+    owner.observe(report(NEXT), NEXT)?;
+    let request = Request {
+        key: key(),
+        resource: API,
+        fields: vec![Field::Review],
+        since: NOW,
+    };
+    let Route::Forward {
+        owner: 1,
+        request: forwarded,
+    } = request.route(&mut follower, NEXT, &2, [1])?
+    else {
+        return Err(Error::Invalid("expected forwarding"));
+    };
+    let later = UnixMillis(NEXT.0 + 1);
+    assert_eq!(forwarded.since, later);
+    assert_eq!(
+        forwarded.route(&mut owner, NEXT, &1, [2])?,
+        Route::Local(Refresh::Paused(later))
+    );
+    assert_eq!(forwarded.fields, request.fields);
+    let Route::Local(Refresh::Fetch(lease)) = forwarded.route(&mut owner, later, &1, [2])? else {
+        return Err(Error::Invalid("expected an owner read"));
+    };
+    assert!(owner.finish(&lease, report(later), later)?);
+    assert!(follower.observe(report(later), later)?);
+    assert_eq!(
+        request.route(&mut follower, later, &2, [1])?,
+        Route::Local(Refresh::Fresh)
+    );
+    Ok(())
+}
+
+fn badge(at: UnixMillis) -> Report {
+    Report {
+        checks: None,
+        review: None,
+        description: None,
+        ..report(at)
+    }
+}
+
+#[test]
+fn retained_details_at_the_webhook_millisecond_are_display_only_until_refreshed() -> Result<()> {
+    for at in [NOW, NEXT] {
+        let mut c = Cache::default();
+        c.observe(report(NOW), NOW)?;
+        c.invalidate(&key(), NOW)?;
+        let lease = claim(&mut c, at)?;
+        assert!(c.finish(&lease, badge(at), at)?);
+        let mut c = Cache::decode(&c.encode()?)?;
+        for field in [Field::Checks, Field::Review, Field::Description] {
+            assert!(c.get(&key(), at).unwrap().covers(&[field], NOW));
+            let Refresh::Fetch(lease) = c.begin(&key(), API, &[field], NOW, at)? else {
+                return Err(Error::Invalid("retained field counted as fresh"));
+            };
+            let mut detail = badge(at);
+            match field {
+                Field::Checks | Field::CompleteChecks => {
+                    detail.checks = Some(Checks::Partial(vec![]))
+                },
+                Field::Review => detail.review = Some(Review::ChangesRequested),
+                Field::Description => detail.description = Some("new".into()),
+            }
+            assert!(c.finish(&lease, detail, at)?);
+            c = Cache::decode(&c.encode()?)?;
+            assert_eq!(c.begin(&key(), API, &[field], NOW, at)?, Refresh::Fresh);
+        }
+        let visible = c.get(&key(), at).unwrap();
+        assert!(matches!(
+            visible.checks.as_ref().unwrap().value,
+            Checks::Partial(_)
+        ));
+        assert_eq!(
+            visible.review.as_ref().unwrap().value,
+            Review::ChangesRequested
+        );
+        assert_eq!(visible.description.as_ref().unwrap().value, "new");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_newer_upstream_merge_wins_even_when_its_request_started_earlier() -> Result<()> {
+    let mut c = Cache::default();
+    let lease = claim(&mut c, NOW)?;
+    c.observe(report(NEXT), NEXT)?;
+    let mut merged = badge(NOW);
+    merged.summary.updated_at = NEXT;
+    merged.summary.state = State::Merged;
+    assert!(c.finish(&lease, merged, NEXT)?);
+    let visible = c.get(&key(), NEXT).unwrap();
+    assert_eq!(visible.summary.observed, NOW);
+    assert_eq!(visible.summary.value.state, State::Merged);
+    assert!(visible.review.is_none());
+    let mut reopen = report(RESET);
+    reopen.summary.updated_at = RESET;
+    assert!(!c.observe(reopen, RESET)?);
+    assert!(matches!(
+        c.begin(&key(), API, &[], NEXT, NEXT)?,
+        Refresh::Fetch(_)
+    ));
+    Ok(())
+}
+
+#[test]
+fn equal_time_completeness_and_state_changes_are_independent_of_origin_and_arrival() -> Result<()> {
+    for local_last in [false, true] {
+        for reverse in [false, true] {
+            let partial = Report {
+                checks: Some(Checks::Partial(vec![])),
+                ..report(NOW)
+            };
+            let mut draft = badge(NEXT);
+            draft.summary.state = State::Draft;
+            for (first, second, expected) in [
+                (partial, report(NOW), State::Open),
+                (report(NOW), draft, State::Draft),
+            ] {
+                let (first, second) = if reverse {
+                    (second, first)
+                } else {
+                    (first, second)
+                };
+                let mut cache = Cache::default();
+                let lease = claim(&mut cache, NOW)?;
+                if local_last {
+                    cache.observe(first, NEXT)?;
+                    cache.finish(&lease, second, NEXT)?;
+                } else {
+                    cache.finish(&lease, first, NEXT)?;
+                    cache.observe(second, NEXT)?;
+                }
+                let snapshot = cache.get(&key(), NEXT).unwrap();
+                assert_eq!(snapshot.summary.value.state, expected);
+                if expected == State::Draft {
+                    assert!(snapshot.review.is_none());
+                } else {
+                    assert!(snapshot.covers(&[Field::CompleteChecks], NOW));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reject_impossible_updates_but_allow_changes_in_flight_and_clock_skew() -> Result<()> {
+    let mut c = Cache::default();
+    let mut future = report(NOW);
+    for updated in [i64::MAX, RESET.0 + 300_001] {
+        future.summary.updated_at = UnixMillis(updated);
+        assert!(matches!(
+            c.observe(future.clone(), RESET),
+            Err(Error::Invalid(_))
+        ));
+        assert!(c.get(&key(), RESET).is_none());
+    }
+    future.summary.updated_at = UnixMillis(RESET.0 + 300_000);
+    assert!(c.observe(future, RESET)?);
+    assert_eq!(Cache::decode(&c.encode()?)?, c);
+    Ok(())
+}
+
+#[test]
+fn a_foreign_lease_cannot_finish_or_release_an_identical_generation_after_reload() -> Result<()> {
+    let mut a = Cache::default();
+    let mut b = Cache::default();
+    let first = claim(&mut a, NOW)?;
+    let second = claim(&mut b, NOW)?;
+    let mut reopened = Cache::decode(&b.encode()?)?;
+    assert!(!reopened.finish(&first, report(NOW), NOW)?);
+    reopened.release(&first);
+    assert_eq!(
+        reopened.begin(&key(), API, &[], NOW, NOW)?,
+        Refresh::InFlight(second.expires())
+    );
+    assert!(reopened.finish(&second, report(NOW), NOW)?);
+    Ok(())
+}
+
+#[test]
+fn blocking_limits_displace_counters_even_across_accounts_but_never_other_pauses() -> Result<()> {
+    let mut cache = Cache::default();
+    let key = key();
+    let noisy = Account::new("github.com", "noisy")?;
+    for i in 0..512 {
+        cache.record_limit(
+            &noisy,
+            Limit::Primary(API, Quota {
+                limit: 5,
+                remaining: 3,
+                reset: UnixMillis(RESET.0 + i),
+            }),
+            NOW,
+        )?;
+    }
+    cache.record_limit(key.scope.account(), Limit::Secondary(RESET), NOW)?;
+    assert_eq!(
+        cache.begin(&key, API, &[], NOW, NOW)?,
+        Refresh::Paused(RESET)
+    );
+    for i in 0..511 {
+        cache.record_limit(
+            &noisy,
+            Limit::Primary(API, Quota {
+                limit: 5,
+                remaining: 0,
+                reset: UnixMillis(NEXT.0 + i),
+            }),
+            NOW,
+        )?;
+    }
+    assert!(matches!(
+        cache.record_limit(&noisy, Limit::Retry(API, RESET), NOW),
+        Err(Error::Capacity)
+    ));
+    assert_eq!(
+        cache.begin(&key, API, &[], NOW, NOW)?,
+        Refresh::Paused(RESET)
+    );
+    Ok(())
+}
+
+#[path = "store/persistence.rs"]
+mod persistence;

@@ -21,7 +21,12 @@ pub struct Request {
 #[must_use]
 pub enum Route<M> {
     Local(Refresh),
-    Forward(M),
+    /// Send this request to the owner. Its inclusive lower bound also
+    /// excludes the millisecond of the forwarding reader's last webhook.
+    Forward {
+        owner: M,
+        request: Request,
+    },
 }
 
 impl Request {
@@ -41,7 +46,14 @@ impl Request {
             return Ok(Route::Local(answer));
         }
         if let Some(owner) = peers.into_iter().min().filter(|owner| owner < me) {
-            return Ok(Route::Forward(owner));
+            let since = cache.shared_since(&self.key, self.since)?;
+            return Ok(Route::Forward {
+                owner,
+                request: Request {
+                    since,
+                    ..self.clone()
+                },
+            });
         }
         cache.claim(&self.key, now).map(Route::Local)
     }

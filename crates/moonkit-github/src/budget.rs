@@ -28,7 +28,23 @@ pub enum Limit {
     Secondary(UnixMillis),
 }
 
+const MAX_LIMITS: usize = 512;
+const MAX_WINDOW_MS: i64 = 86_400_000;
+
 impl Limit {
+    fn validate(self, recorded: Option<UnixMillis>) -> Result<()> {
+        if matches!(self, Self::Primary(_, q) if q.limit == 0 || q.remaining > q.limit)
+            || recorded.is_some_and(|at| self.until().0.saturating_sub(at.0) > MAX_WINDOW_MS)
+        {
+            return Err(Error::Invalid("quota"));
+        }
+        Ok(())
+    }
+
+    fn blocking(self) -> bool {
+        !matches!(self, Self::Primary(_, q) if q.remaining > 0)
+    }
+
     fn until(self) -> UnixMillis {
         match self {
             Self::Primary(_, quota) => quota.reset,
@@ -55,11 +71,23 @@ pub struct Budget {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Limits(Vec<(Account, Limit)>);
+pub(crate) struct Limits {
+    limits: Vec<(Account, Limit)>,
+    // Version 1 originally didn't persist a reference time. Check legacy
+    // deadlines against the caller's clock when reading the budget.
+    #[serde(default)]
+    limits_at: Option<UnixMillis>,
+}
 
 impl Limits {
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self.limits.len() > MAX_LIMITS {
+            return Err(Error::Capacity);
+        }
+        for (_, limit) in &self.limits {
+            limit.validate(self.limits_at)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn record(
@@ -71,14 +99,12 @@ impl Limits {
         if limit.until() <= now {
             return Ok(());
         }
-        if limit.until().0.saturating_sub(now.0) > 86_400_000
-            || matches!(limit, Limit::Primary(_, q) if q.remaining > q.limit || q.limit == 0)
-        {
-            return Err(Error::Invalid("quota"));
-        }
-        self.0.retain(|(_, previous)| previous.until() > now);
+        limit.validate(Some(now))?;
+        let reference = self.limits_at.map_or(now, |at| at.max(now));
+        self.limits
+            .retain(|(_, old)| old.until() > now && old.validate(Some(reference)).is_ok());
         if let Some((_, previous)) = self
-            .0
+            .limits
             .iter_mut()
             .find(|(a, old)| a == account && old.same_bucket(limit))
         {
@@ -90,20 +116,36 @@ impl Limits {
             };
             if replace {
                 *previous = limit;
+                self.limits_at = Some(reference);
             }
             return Ok(());
         }
-        if self.0.len() >= 512 {
-            return Err(Error::Capacity);
+        if self.limits.len() >= MAX_LIMITS {
+            if !limit.blocking() {
+                return Err(Error::Capacity);
+            }
+            // Never displace a pause. Prefer discarding a counter that
+            // would expire soonest, regardless of its account.
+            let index = self
+                .limits
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, old))| !old.blocking())
+                .min_by_key(|(_, (_, old))| old.until())
+                .map(|(i, _)| i)
+                .ok_or(Error::Capacity)?;
+            self.limits.swap_remove(index);
         }
-        self.0.push((account.clone(), limit));
+        self.limits_at = Some(reference);
+        self.limits.push((account.clone(), limit));
         Ok(())
     }
 
     pub(crate) fn budget(&self, account: &Account, resource: Resource, now: UnixMillis) -> Budget {
         let mut current = Budget::default();
-        for (a, limit) in &self.0 {
-            if a != account || limit.until() <= now {
+        let reference = self.limits_at.unwrap_or(now);
+        for (a, limit) in &self.limits {
+            if a != account || limit.until() <= now || limit.validate(Some(reference)).is_err() {
                 continue;
             }
             match *limit {
@@ -127,6 +169,6 @@ impl Limits {
     }
 
     pub(crate) fn forget(&mut self, account: &Account) {
-        self.0.retain(|(a, _)| a != account);
+        self.limits.retain(|(a, _)| a != account);
     }
 }

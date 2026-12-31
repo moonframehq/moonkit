@@ -48,7 +48,14 @@ The [crate example](src/lib.rs) shows a blocking transaction.
 A report preserves the original request start time. A summary-only read
 cannot make existing details fresher. An older report for the same head,
 base, state and update time can supply details if each is missing or older.
-A changed head removes old checks.
+Changing any of those revision fields drops incompatible details. A newer
+GitHub update wins even when its request started earlier. GitHub update times
+may be up to five minutes ahead of receipt. Request starts cannot be in the
+future. At matching request times complete checks win over partial checks,
+unless the old checks predate an invalidation. A webhook makes every group
+due until that group is read again. Use `begin` or `route` for this decision.
+`Snapshot::covers` only checks coverage and timestamps.
+
 Each observation is display data. Independently verify the current head
 and authority before taking action.
 
@@ -56,8 +63,11 @@ and authority before taking action.
 
 Give `Request::route` the same unique, totally ordered ranks on all computers.
 Include only online members authorized for those fields and able to make
-the read. The lowest rank handles a miss. Forward the request to that member,
-which runs the same decision inside its store transaction. It retains the
+the read. The lowest rank handles a miss. On `Route::Forward { owner, request }`,
+send the returned request to the owner. Its `since` excludes observations
+at or before the forwarding reader's last webhook. The owner runs the same
+decision inside its store transaction. If the cutoff is still in the future,
+`Refresh::Paused` gives the earliest retry time. On a fetch the owner retains the
 lease, fetches once and sends the report to interested recipients. Recipients
 check the authenticated sender, expected key and grant before `Cache::observe`.
 Share account limits separately. Transport must bound frames before decoding,
@@ -70,12 +80,24 @@ Implement `Store::transaction` or `AsyncStore::transaction_async` with an
 exclusive transaction spanning load, callback and commit. Load with
 `Cache::decode` or start with `Cache::default()` for missing data. Invoke the
 callback once. Commit `Cache::encode` atomically on success and roll back on
-error. An unreadable or newer format returns a typed error. Preserve the file
+callback error. Distinguish a visible commit whose durability is uncertain.
+For example, `JsonStore` returns `Error::Committed` if the directory sync fails
+after rename on Unix. Reload before retrying. If the transaction claimed a
+refresh, wait for its expiry or a result before trying again.
+
+An unreadable or newer format returns a typed error. Preserve the file
 for recovery. [Tests](tests/store.rs) exercise the contract with a custom
 adapter and the built-in stores.
 
-A claim expires in 30 seconds. The cache holds at most 512 PRs, evicting
+Each claim has a random identifier and a generation, both saved across
+reopens. A lease cannot complete another store's independent claim. A claim
+expires in 30 seconds. The cache holds at most 512 PRs, evicting
 the oldest observations under pressure, and hides summaries after 24 hours.
 The versioned encoding is capped at 32 MiB, including space reserved for
 keys, leases and quotas. JSON rewrites the file on change. SQLite writes
 only changed slots and reloads after a commit from another connection.
+
+Up to 512 live rate records fit across accounts. A pause or exhausted
+quota can displace the soonest-expiring nonblocking counter. If all slots
+are blocking, `record_limit` returns `Error::Capacity`. Honor the new pause
+in the caller until its deadline and retry recording when a slot expires.

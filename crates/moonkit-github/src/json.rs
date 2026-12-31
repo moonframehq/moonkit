@@ -1,5 +1,5 @@
 use {
-    crate::{Cache, Error, Result, Store, cache::MAX_BYTES, store::private_file},
+    crate::{Cache, Error, Result, Store, cache::MAX_BYTES, store::private_options},
     std::{
         fs::{self, File},
         io::{ErrorKind, Read, Write},
@@ -45,19 +45,23 @@ impl Store for JsonStore {
 
     fn transaction<T>(&self, change: impl FnOnce(&mut Cache) -> Result<T>) -> Result<T> {
         // Lock the sibling. The destination inode changes at every commit.
-        let lock = private_file(&self.0.join("github.lock"))?;
+        let lock = private_options()
+            .create(true)
+            .open(self.0.join("github.lock"))?;
         lock.lock()?;
         let path = self.0.join("github.json");
         let original = Self::load(&path)?;
         let mut next = original.clone();
         let result = change(&mut next)?;
         if original != next {
+            #[cfg(unix)]
+            let directory = File::open(&self.0)?;
             let mut file = NamedTempFile::new_in(&self.0)?;
             file.write_all(&next.encode()?)?;
             file.as_file().sync_all()?;
             file.persist(path).map_err(|e| e.error)?;
             #[cfg(unix)]
-            File::open(&self.0)?.sync_all()?;
+            directory.sync_all().map_err(Error::Committed)?;
         }
         Ok(result)
     }

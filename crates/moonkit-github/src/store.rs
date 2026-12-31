@@ -5,9 +5,11 @@ use {
 
 /// A serialized read-modify-write on one cache. Call the closure exactly once
 /// after loading the latest committed state. On success commit atomically,
-/// on error roll back. Exclude concurrent writers across all handles, even
-/// in other processes sharing a file. Never hold this transaction over I/O
-/// to GitHub or a peer. The app can wrap crate errors in its own error type.
+/// on a callback error roll back. If durability fails after publication,
+/// report a distinct error so the caller can re-read before retrying.
+/// Exclude concurrent writers across all handles, even in other processes
+/// sharing a file. Never hold this transaction over I/O to GitHub or a peer.
+/// The app can wrap crate errors in its own error type.
 pub trait Store {
     type Error;
 
@@ -60,13 +62,13 @@ impl AsyncStore for MemoryStore {
 }
 
 #[cfg(any(feature = "json", feature = "sqlite"))]
-pub(crate) fn private_file(path: &std::path::Path) -> Result<std::fs::File> {
+pub(crate) fn private_options() -> std::fs::OpenOptions {
     let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true).create(true);
+    options.read(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    Ok(options.open(path)?)
+    options
 }
