@@ -20,11 +20,29 @@ if let Some(Recipe::Native { binary, .. }) = entry.unix_recipe() {
 }
 ```
 
+## Choosing an agent for a new chat
+
+[select_agent] checks the last explicit choice against agents available on
+the current host. Hosts persist that choice and supply their own agent order.
+Sheprd uses [Selection::agent] for its standard launcher and applies plan
+usage suggestions separately. Moonframe uses [Selection::preferred] to offer
+only an available preference to the composer, which has its own default.
+
+```rust
+use moonkit_agents::{Selection, select_agent};
+
+let saved = Some("pi");
+let away = select_agent(saved, ["codex"]);
+assert_eq!(away, Some(Selection::Fallback("codex")));
+let home = select_agent(saved, ["codex", "pi"]);
+assert_eq!(home, Some(Selection::Preferred("pi")));
+```
+
 ## Consumer mapping
 
 | Existing consumer | Moonkit API and adoption rule |
 | --- | --- |
-| Sheprd chat protocol `Agent::ALL`, `NAMES`, parsing and serde | Use [Catalog::Sheprd] with [Catalog::entries] and [Catalog::lookup]. [Agent] alone accepts all 16 canonical IDs. Keep the nine-agent restriction when decoding old messages and keep filtering unknown harnesses. |
+| Sheprd chat protocol `Agent::ALL`, `NAMES`, parsing and serde | Use [Catalog::Sheprd] with [Catalog::entries] and [Catalog::lookup]. [Agent] alone accepts every canonical ID. Keep the Sheprd catalog restriction when decoding old messages and keep filtering unknown harnesses. |
 | Sheprd updater `agent_from_identity` and terminal `AgentKind::lookup` | [Agent::sheprd_identity] accepts labels and updater aliases. [Agent::sheprd_reporter] handles bare terminal stems for the catalog subset. Keep wrapper, path and other terminal kinds in Sheprd. |
 | Moonframe ACP `AGENTS` | Iterate [Catalog::Sheprd], using [Agent::name], [Entry::display_name], [Entry::login_hint] and [Entry::candidates]. Hints are rewritten guidance. Keep app copy if exact wording matters. |
 | Sheprd ACP `launch`, `installed` | Try [Entry::native_programs] first unless forced to ACP. Move the selected Pi build to the front locally. [Programs::Any] excludes the on-demand npx fallback. The three npx fallbacks use the install recipes’ exact versions and require host consent. |
@@ -32,6 +50,10 @@ if let Some(Recipe::Native { binary, .. }) = entry.unix_recipe() {
 | Moltis `programs`, `version_program`, membership | [Programs::All] requires both CLI and adapter when distinct. Use [Entry::version_program] and [Entry::membership] independently of availability. |
 | Both management APIs | Use [Entry::methods] and [Method::id] for ordered options, fixed commands and code expectations. Keep localized descriptions, provider selection and input validation in the host. Gemini uses `--acp` in Sheprd and `--experimental-acp` in Moltis. Only Sheprd advertises interactive Gemini login. Never infer that sending arbitrary input is safe. |
 | Both installers | Select [Entry::unix_recipe] or [Entry::windows_recipe] for the target host. Use [Binary::download] only when [Binary::program] is missing. A missing pin prevents that download. An existing program can still satisfy the prerequisite. |
+
+Oh My Pi (`omp`) runs its own `omp acp` server in both catalogs. It requires
+an installed `omp` and has no adapter or Pi program fallback. The Moltis
+transport ID is `acp-omp`. Run `omp login` on the host to select a provider.
 
 Use [Npm::INSTALL_ARGS] for every npm group. Append the user's local prefix
 on Unix. Sheprd can bootstrap Node on Linux for Copilot, Gemini and Pi.
@@ -57,7 +79,7 @@ Paths below are relative to each repository's `crates/` directory.
   Moonframe reads Sheprd's table in `moonframe-acp/src/agents.rs`.
 
 Run `cargo test --locked -p moonkit-agents`. The catalog tests cover both
-picker orders, 20 named transports, aliases, candidates and login choices.
+picker orders, named transports, aliases, candidates and login choices.
 Install tests cover 8 Sheprd Unix, 5 Sheprd Windows and 7 Moltis Unix offers.
 `tests/pins.txt` records the expanded program, OS, architecture, SHA-256 and
 URL fields from the Unix scripts. All 12 Moltis rows matched Sheprd's 22-row

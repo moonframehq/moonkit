@@ -188,6 +188,7 @@ impl Entry {
             | Agent::Kiro
             | Agent::MinimaxCode
             | Agent::Muse
+            | Agent::Omp
             | Agent::Openclaw
             | Agent::Openhands
             | Agent::Stakpak => return None,
@@ -217,6 +218,7 @@ impl Entry {
             | Agent::Kiro
             | Agent::MinimaxCode
             | Agent::Muse
+            | Agent::Omp
             | Agent::Openclaw
             | Agent::Openhands
             | Agent::Stakpak => return None,

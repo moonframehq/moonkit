@@ -111,7 +111,7 @@ impl Entry {
                     Input::Code,
                 ),
             ],
-            Agent::Pi => &[MULTI],
+            Agent::Omp | Agent::Pi => &[MULTI],
             Agent::Augment
             | Agent::FastAgent
             | Agent::Kiro
@@ -141,6 +141,7 @@ impl Entry {
             | Agent::Kiro
             | Agent::MinimaxCode
             | Agent::Openclaw
+            | Agent::Omp
             | Agent::Opencode
             | Agent::Openhands
             | Agent::Pi
@@ -169,6 +170,7 @@ impl Entry {
             Agent::Gemini => "Start `gemini` on the host to sign in with Google.",
             Agent::Kimi => "Sign in with `kimi login`.",
             Agent::Muse => "Sign in with `muse login`.",
+            Agent::Omp => "Run `omp login` or supply a provider API key.",
             Agent::Opencode => "Choose a provider with `opencode auth login`.",
             Agent::Pi => "Enter /login in `pi` or supply a provider API key.",
             Agent::Augment => "Sign in with `auggie login`.",

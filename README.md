@@ -9,7 +9,7 @@ Moonframe to use them.
 | Crate | What it does |
 | --- | --- |
 | [`moonkit-agent-talk`](crates/moonkit-agent-talk) | What coding agents, their sub-agents and you say to each other, read from Claude Code's and Codex's logs, and a clock to replay it |
-| [`moonkit-agents`](crates/moonkit-agents) | Coding agent names, aliases, launch and sign-in commands, and pinned install recipes for each platform |
+| [`moonkit-agents`](crates/moonkit-agents) | Coding agent selection, names, aliases, launch and sign-in commands, and pinned install recipes for each platform |
 | [`moonkit-daytona`](crates/moonkit-daytona) | Daytona sandbox requests, replies and readiness for blocking and async clients |
 | [`moonkit-exec`](crates/moonkit-exec) | Remote commands for paired nodes and Simple Worker, with argument, environment and timeout checks and replies |
 | [`moonkit-github`](crates/moonkit-github) | Pull request status, checks, reviews, descriptions, refresh claims and rate limits, with memory, JSON and SQLite stores |
@@ -17,6 +17,7 @@ Moonframe to use them.
 | [`moonkit-luau`](crates/moonkit-luau) | The sandboxed Luau state scripts run in: safe libraries, memory and instruction limits, frozen globals |
 | [`moonkit-machine`](crates/moonkit-machine) | Talking to a virtual machine's guest agent, from checking permissions to running commands and sharing its screen |
 | [`moonkit-memory`](crates/moonkit-memory) | Finding notes again by word, by meaning or both, and which text is safe to keep and show to an agent |
+| [`moonkit-oauth`](crates/moonkit-oauth) | Signing in through the user's browser: PKCE, the loopback callback, server discovery, and token requests and replies |
 | [`moonkit-page`](crates/moonkit-page) | A web page a person and an agent share: reading it as numbered elements, acting on them, and notes on it, for any web engine |
 | [`moonkit-schedule`](crates/moonkit-schedule) | When jobs run: triggers, next-run times, job states, and blocking and async `Store` traits |
 | [`moonkit-sqlite`](crates/moonkit-sqlite) | Retry timing and checkpoint results for SQLite write-ahead logs, with optional WAL setup and checkpoint operations |
