@@ -342,15 +342,19 @@ impl Cache {
         // the count limit. Drop data, never the in-flight claim for it.
         let mut used = self.entries.iter().map(|entry| entry.bytes).sum::<usize>();
         while used > SNAPSHOT_BYTES {
-            let oldest = self
+            // Empty slots can still hold claims or webhook cutoffs. Only
+            // rank actual snapshots, excluding the one we just installed.
+            let (_, oldest) = self
                 .entries
                 .iter_mut()
-                .filter(|e| {
-                    e.snapshot
-                        .as_ref()
-                        .is_some_and(|s| !Arc::ptr_eq(s, &snapshot))
+                .filter_map(|entry| {
+                    let candidate = entry.snapshot.as_ref()?;
+                    if Arc::ptr_eq(candidate, &snapshot) {
+                        return None;
+                    }
+                    Some((candidate.summary.observed, entry))
                 })
-                .min_by_key(|e| e.snapshot.as_ref().map(|s| s.summary.observed))
+                .min_by_key(|(observed, _)| *observed)
                 .ok_or(Error::Capacity)?;
             used -= oldest.bytes;
             oldest.snapshot = None;

@@ -839,3 +839,42 @@ fn blocking_limits_displace_counters_even_across_accounts_but_never_other_pauses
 
 #[path = "store/persistence.rs"]
 mod persistence;
+
+#[test]
+fn repeated_byte_eviction_skips_empty_entries_and_preserves_live_claims() -> Result<()> {
+    let store = MemoryStore::default();
+    let now = UnixMillis(NOW.0 + 200);
+    let scope = key().scope;
+    let webhook = scope.pull(600)?;
+    let lease = store.transaction(|cache| {
+        let lease = claim(cache, NOW)?;
+        // 111 full descriptions leave less than one page below 28 MiB.
+        for number in 10..=120 {
+            let mut item = report(UnixMillis(NOW.0 + number as i64));
+            item.key = scope.pull(number)?;
+            item.description = Some("a".repeat(256 * 1024));
+            assert!(cache.observe(item, now)?);
+        }
+        assert!(cache.get(&scope.pull(10)?, now).is_some());
+        cache.invalidate(&webhook, now)?;
+        Ok(lease)
+    })?;
+    for number in 121..=123 {
+        store.transaction(|cache| {
+            let mut item = report(UnixMillis(NOW.0 + number as i64));
+            item.key = scope.pull(number)?;
+            item.description = Some("a".repeat(256 * 1024));
+            assert!(cache.observe(item, now)?);
+            assert!(cache.get(&scope.pull(number - 111)?, now).is_none());
+            assert!(cache.get(&scope.pull(number)?, now).is_some());
+            Ok(())
+        })?;
+    }
+    store.transaction(|cache| {
+        let mut stale = report(NOW);
+        stale.key = webhook;
+        assert!(!cache.observe(stale, now)?);
+        assert!(cache.finish(&lease, report(NOW), now)?);
+        Ok(())
+    })
+}
