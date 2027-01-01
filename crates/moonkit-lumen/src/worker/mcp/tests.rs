@@ -40,3 +40,63 @@ fn only_typed_image_blocks_are_promoted() {
         ToolOutcome::Failure(_)
     ));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn lost_reply_after_an_effect_is_distinct_from_a_returned_error() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    for reply in [
+        "",
+        "bad",
+        r#"{"jsonrpc":"2.0","id":1,"result":{"content":[],"isError":true}}"#,
+    ] {
+        let mut child = Command::new("sh")
+            .current_dir(root.path())
+            .args([
+                "-c",
+                r#"read -r line && echo "$line" > effect && echo "$1""#,
+                "test",
+                reply,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let connection = Connection {
+            input: child.stdin.take().ok_or_else(invalid)?,
+            output: BufReader::new(child.stdout.take().ok_or_else(invalid)?),
+            _child: child,
+            next: 0,
+        };
+        let tools = Tools {
+            servers: vec![Mutex::new(Server::Connected(connection))],
+            items: BTreeMap::from([("act".into(), Item {
+                index: 0,
+                name: "act".into(),
+                schema: Value::Null,
+            })]),
+            unavailable: false,
+        };
+        let result = tools
+            .call(&ToolCall {
+                id: "1".into(),
+                name: "act".into(),
+                arguments: json!({}),
+                metadata: None,
+                argument_diagnostic: None,
+            })
+            .await;
+        let effect = root.path().join("effect");
+        assert!(std::fs::read_to_string(&effect)?.contains("tools/call"));
+        std::fs::remove_file(effect)?;
+        if reply.starts_with('{') {
+            assert!(matches!(
+                result,
+                Some(Dispatch::Returned(ToolOutcome::Failure(_)))
+            ));
+        } else {
+            assert!(matches!(result, Some(Dispatch::Uncertain)));
+        }
+    }
+    Ok(())
+}

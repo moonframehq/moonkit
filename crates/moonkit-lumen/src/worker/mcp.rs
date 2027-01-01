@@ -34,6 +34,12 @@ pub(super) struct Tools {
     items: BTreeMap<String, Item>,
 }
 
+pub(super) enum Dispatch {
+    NotSent,
+    Returned(ToolOutcome),
+    Uncertain,
+}
+
 enum Server {
     Deferred(PathBuf, McpServerStdio),
     Connected(Connection),
@@ -150,11 +156,11 @@ impl Tools {
         self.items.values().map(|item| item.schema.clone())
     }
 
-    pub(super) async fn call(&self, call: &ToolCall) -> Option<ToolOutcome> {
+    pub(super) async fn call(&self, call: &ToolCall) -> Option<Dispatch> {
         let item = self.items.get(&call.name)?;
         let mut server = self.servers[item.index].lock().await;
         let Ok(connection) = server.connection().await else {
-            return Some(ToolOutcome::Failure("MCP server unavailable".into()));
+            return Some(Dispatch::NotSent);
         };
         let response = connection
             .request(
@@ -163,8 +169,16 @@ impl Tools {
             )
             .await;
         Some(match response {
-            Ok(value) if value["isError"] != true => outcome(value),
-            _ => ToolOutcome::Failure("MCP call failed".into()),
+            Ok(value) if value["content"].is_array() && value["isError"] == true => {
+                Dispatch::Returned(ToolOutcome::Failure("MCP call failed".into()))
+            },
+            Ok(value)
+                if value["content"].is_array()
+                    && value.get("isError").is_none_or(|v| v == false) =>
+            {
+                Dispatch::Returned(outcome(value))
+            },
+            Ok(_) | Err(_) => Dispatch::Uncertain,
         })
     }
 }
@@ -260,6 +274,9 @@ impl Connection {
             }
             let mut message: Value = serde_json::from_slice(&bytes)?;
             if message["id"] == self.next && message.get("method").is_none() {
+                if message["jsonrpc"] != "2.0" || message.get("error").is_some() {
+                    return Err(invalid());
+                }
                 return message
                     .get_mut("result")
                     .map(Value::take)

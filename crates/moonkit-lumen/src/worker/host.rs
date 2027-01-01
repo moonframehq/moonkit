@@ -825,7 +825,13 @@ impl moonkit_harness::Host for Host<'_> {
         let outcome = if let Some(servers) = self.servers.get()
             && let Some(outcome) = servers.call(call).await
         {
-            outcome
+            match outcome {
+                mcp::Dispatch::NotSent => ToolOutcome::Failure("MCP server unavailable".into()),
+                mcp::Dispatch::Returned(result) => result,
+                mcp::Dispatch::Uncertain => {
+                    return ToolOutcome::Failure(super::effects::UNCERTAIN.into());
+                },
+            }
         } else {
             match tools::execute(self.cwd, call, lease).await {
                 Ok(value) if call.name == "run_command" && value["exitCode"] != 0 => {
