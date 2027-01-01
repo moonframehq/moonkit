@@ -4,7 +4,7 @@ use {
         cache::{Entry, MAX_BYTES, MAX_PULLS},
         store::private_options,
     },
-    rusqlite::{Connection, TransactionBehavior},
+    rusqlite::{Connection, Transaction, TransactionBehavior, types::ValueRef},
     std::{
         path::Path,
         sync::{Mutex, PoisonError},
@@ -24,10 +24,12 @@ struct Database {
 impl SqliteStore {
     /// Creates a private database in an existing app-owned directory.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
+        // SQLite interprets :memory: and file: URIs specially. Both opens
+        // must name the same literal file, even if the process changes cwd.
+        let path = std::path::absolute(path)?;
         // Closing any ordinary descriptor for an existing SQLite inode can
         // drop this process's POSIX locks, including on other connections.
-        match private_options().create_new(true).open(path) {
+        match private_options().create_new(true).open(&path) {
             Ok(_) => {},
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {},
             Err(e) => return Err(e.into()),
@@ -57,11 +59,14 @@ impl SqliteStore {
     }
 }
 
-fn load(conn: &Connection) -> Result<Cache> {
-    let mut query =
-        conn.prepare("SELECT slot,length(data),data FROM moonkit_github ORDER BY slot")?;
+// Selecting the BLOB itself can allocate its full length inside SQLite.
+// Preflight the entire transaction snapshot before projecting any payload.
+fn check_slots(tx: &Transaction<'_>) -> Result<()> {
+    let mut query = tx.prepare(
+        "SELECT slot, CASE WHEN typeof(data) = 'blob' THEN length(data) END
+         FROM moonkit_github ORDER BY slot",
+    )?;
     let mut rows = query.query([])?;
-    let mut cache = Cache::default();
     let mut remaining = MAX_BYTES;
     let mut expected = 0;
     while let Some(row) = rows.next()? {
@@ -70,18 +75,33 @@ fn load(conn: &Connection) -> Result<Cache> {
             return Err(Error::Invalid("database slot"));
         }
         expected += 1;
+        let length = row
+            .get::<_, Option<u32>>(1)?
+            .ok_or(Error::Invalid("database blob"))?;
         remaining = remaining
-            .checked_sub(row.get::<_, u32>(1)? as usize)
+            .checked_sub(length as usize)
             .ok_or(Error::Capacity)?;
-        let bytes = row.get::<_, Vec<u8>>(2)?;
-        if slot == 0 {
-            cache = Cache::decode(&bytes)?;
+    }
+    Ok(())
+}
+
+fn load(tx: &Transaction<'_>) -> Result<Cache> {
+    check_slots(tx)?;
+    let mut query = tx.prepare("SELECT slot, data FROM moonkit_github ORDER BY slot")?;
+    let mut rows = query.query([])?;
+    let mut cache = Cache::default();
+    while let Some(row) = rows.next()? {
+        let ValueRef::Blob(bytes) = row.get_ref(1)? else {
+            return Err(Error::Invalid("database blob"));
+        };
+        if row.get::<_, i64>(0)? == 0 {
+            cache = Cache::decode(bytes)?;
             if !cache.entries.is_empty() {
                 return Err(Error::Invalid("database metadata"));
             }
-        } else {
-            cache.entries.push(serde_json::from_slice::<Entry>(&bytes)?);
+            continue;
         }
+        cache.entries.push(serde_json::from_slice::<Entry>(bytes)?);
     }
     cache.validate()?;
     Ok(cache)

@@ -21,6 +21,8 @@ The default build includes both durable stores. Sheprd and Moonframe can use
 the bundled SQLite binding. Moltis can keep its own SQLx version by setting
 `default-features = false, features = ["async"]`. Add `"json"` if needed.
 Use one cache per private application profile. Run disk operations on a worker.
+`SqliteStore::open` treats its argument as a literal file path, including names
+like `:memory:` on systems that support them. Use `in_memory()` for transient data.
 
 ## Read a PR
 
@@ -64,9 +66,14 @@ and authority before taking action.
 Give `Request::route` the same unique, totally ordered ranks on all computers.
 Include only online members authorized for those fields and able to make
 the read. The lowest rank handles a miss. On `Route::Forward { owner, request }`,
-send the returned request to the owner. Its `since` excludes observations
-at or before the forwarding reader's last webhook. The owner runs the same
-decision inside its store transaction. If the cutoff is still in the future,
+send the entire `ForwardedRequest` to the owner. `request.read` holds the
+original `Request` with a cutoff that excludes observations at or before the
+reader's last webhook. Call `ForwardedRequest::route` inside the owner's
+transaction. It checks the reader's known revision before returning a cache
+hit. Incompatible hits still respect existing leases and pauses. Older wire
+requests decode without a revision requirement. Upgrade both ends to enforce it.
+
+If the cutoff is still in the future,
 `Refresh::Paused` gives the earliest retry time. On a fetch the owner retains the
 lease, fetches once and sends the report to interested recipients. Recipients
 check the authenticated sender, expected key and grant before `Cache::observe`.
@@ -86,13 +93,22 @@ after rename on Unix. Reload before retrying. If the transaction claimed a
 refresh, wait for its expiry or a result before trying again.
 
 An unreadable or newer format returns a typed error. Preserve the file
-for recovery. [Tests](tests/store.rs) exercise the contract with a custom
-adapter and the built-in stores.
+for recovery. Original v1 entries lacking receipt times retain their summaries
+and quotas, but need new detail reads because the old writer could carry
+approvals and checks across revisions. Impossible claim deadlines, exhausted
+generation counters and unrepresentable webhook cutoffs fail validation.
+If a webhook is more than five minutes ahead of the supplied time, refresh
+returns `Error::Invalid`. Check the clock or discard the affected scope with
+`forget_scope` after preserving the data.
+[Tests](tests/store.rs) exercise the contract with a custom adapter and the
+built-in stores.
 
 Each claim has a random identifier and a generation, both saved across
 reopens. A lease cannot complete another store's independent claim. A claim
 expires in 30 seconds. The cache holds at most 512 PRs, evicting
 the oldest observations under pressure, and hides summaries after 24 hours.
+When only the byte limit is reached, the entry keeps the update time, state
+and request start so a delayed read cannot undo a merge.
 The versioned encoding is capped at 32 MiB, including space reserved for
 keys, leases and quotas. JSON rewrites the file on change. SQLite writes
 only changed slots and reloads after a commit from another connection.

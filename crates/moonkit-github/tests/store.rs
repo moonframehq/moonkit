@@ -322,69 +322,8 @@ fn normalize_server_and_repo_but_isolate_grants_ports_and_accounts() -> Result<(
     Ok(())
 }
 
-#[test]
-fn three_fleet_members_agree_on_one_fetch_and_fail_over() -> Result<()> {
-    use moonkit_github::{Request, Route};
-    let mut caches = [Cache::default(), Cache::default(), Cache::default()];
-    let request = Request {
-        key: key(),
-        resource: API,
-        fields: vec![Field::CompleteChecks],
-        since: NOW,
-    };
-    let mut leases = Vec::new();
-    for me in [2, 0, 1] {
-        let routed = request.route(&mut caches[me], NOW, &me, [2, 0, 1])?;
-        let action = if me == 0 {
-            routed
-        } else {
-            assert_eq!(routed, Route::Forward {
-                owner: 0,
-                request: request.clone()
-            });
-            request.route(&mut caches[0], NOW, &0, [1, 2])?
-        };
-        match action {
-            Route::Local(Refresh::Fetch(lease)) => leases.push(lease),
-            Route::Local(Refresh::InFlight(_)) => {},
-            Route::Local(Refresh::Paused(_) | Refresh::Fresh) | Route::Forward { .. } => {
-                return Err(Error::Invalid("unexpected route"));
-            },
-        }
-    }
-    assert_eq!(leases.len(), 1);
-    assert!(caches[0].finish(&leases[0], report(NOW), NOW)?);
-    let bytes = serde_json::to_vec(&report(NOW))?;
-    for (me, cache) in caches.iter_mut().enumerate() {
-        cache.observe(serde_json::from_slice(&bytes)?, NEXT)?;
-        assert_eq!(
-            request.route(cache, NEXT, &me, [0, 1, 2])?,
-            Route::Local(Refresh::Fresh)
-        );
-        cache.invalidate(&key(), NEXT)?;
-    }
-    assert_eq!(
-        request.route(&mut caches[2], NEXT, &2, [1])?,
-        Route::Forward {
-            owner: 1,
-            request: Request {
-                since: UnixMillis(NEXT.0 + 1),
-                ..request.clone()
-            }
-        }
-    );
-    let Route::Local(Refresh::Fetch(lease)) = request.route(&mut caches[1], NEXT, &1, [2])? else {
-        return Err(Error::Invalid("failover lease"));
-    };
-    let received = UnixMillis(NEXT.0 + 1);
-    assert!(caches[1].finish(&lease, report(received), received)?);
-    assert!(caches[2].observe(report(received), received)?);
-    assert_eq!(
-        request.route(&mut caches[2], received, &2, [1])?,
-        Route::Local(Refresh::Fresh)
-    );
-    Ok(())
-}
+#[path = "store/fleet.rs"]
+mod fleet;
 
 #[cfg(feature = "sqlite")]
 #[test]
@@ -606,46 +545,6 @@ fn a_webhook_cannot_displace_an_active_claim() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn a_follower_forwards_its_strict_webhook_cutoff_to_an_uninformed_owner() -> Result<()> {
-    use moonkit_github::{Request, Route};
-    let mut follower = Cache::default();
-    let mut owner = Cache::default();
-    follower.observe(report(NOW), NOW)?;
-    follower.invalidate(&key(), NEXT)?;
-    owner.observe(report(NEXT), NEXT)?;
-    let request = Request {
-        key: key(),
-        resource: API,
-        fields: vec![Field::Review],
-        since: NOW,
-    };
-    let Route::Forward {
-        owner: 1,
-        request: forwarded,
-    } = request.route(&mut follower, NEXT, &2, [1])?
-    else {
-        return Err(Error::Invalid("expected forwarding"));
-    };
-    let later = UnixMillis(NEXT.0 + 1);
-    assert_eq!(forwarded.since, later);
-    assert_eq!(
-        forwarded.route(&mut owner, NEXT, &1, [2])?,
-        Route::Local(Refresh::Paused(later))
-    );
-    assert_eq!(forwarded.fields, request.fields);
-    let Route::Local(Refresh::Fetch(lease)) = forwarded.route(&mut owner, later, &1, [2])? else {
-        return Err(Error::Invalid("expected an owner read"));
-    };
-    assert!(owner.finish(&lease, report(later), later)?);
-    assert!(follower.observe(report(later), later)?);
-    assert_eq!(
-        request.route(&mut follower, later, &2, [1])?,
-        Route::Local(Refresh::Fresh)
-    );
-    Ok(())
-}
-
 fn badge(at: UnixMillis) -> Report {
     Report {
         checks: None,
@@ -846,8 +745,17 @@ fn repeated_byte_eviction_skips_empty_entries_and_preserves_live_claims() -> Res
     let now = UnixMillis(NOW.0 + 200);
     let scope = key().scope;
     let webhook = scope.pull(600)?;
-    let lease = store.transaction(|cache| {
+    let merged_key = scope.pull(8)?;
+    let (lease, stale_lease) = store.transaction(|cache| {
         let lease = claim(cache, NOW)?;
+        let Refresh::Fetch(stale) = cache.begin(&merged_key, API, &[], NOW, NOW)? else {
+            return Err(Error::Invalid("expected a live claim"));
+        };
+        let mut merged = badge(NEXT);
+        merged.key = merged_key.clone();
+        merged.summary.state = State::Merged;
+        merged.summary.updated_at = NEXT;
+        assert!(cache.observe(merged, NEXT)?);
         // 111 full descriptions leave less than one page below 28 MiB.
         for number in 10..=120 {
             let mut item = report(UnixMillis(NOW.0 + number as i64));
@@ -857,7 +765,7 @@ fn repeated_byte_eviction_skips_empty_entries_and_preserves_live_claims() -> Res
         }
         assert!(cache.get(&scope.pull(10)?, now).is_some());
         cache.invalidate(&webhook, now)?;
-        Ok(lease)
+        Ok((lease, stale))
     })?;
     for number in 121..=123 {
         store.transaction(|cache| {
@@ -871,10 +779,54 @@ fn repeated_byte_eviction_skips_empty_entries_and_preserves_live_claims() -> Res
         })?;
     }
     store.transaction(|cache| {
+        assert!(cache.get(&merged_key, now).is_none());
+        *cache = Cache::decode(&cache.encode()?)?;
+        let mut open = report(NOW);
+        open.key = merged_key.clone();
+        assert!(!cache.finish(&stale_lease, open.clone(), now)?);
+        open.observed = now;
+        open.summary.updated_at = now;
+        assert!(!cache.observe(open, now)?);
+        assert!(cache.get(&merged_key, now).is_none());
         let mut stale = report(NOW);
         stale.key = webhook;
         assert!(!cache.observe(stale, now)?);
         assert!(cache.finish(&lease, report(NOW), now)?);
         Ok(())
     })
+}
+
+#[test]
+fn cache_releases_excess_capacity_in_admitted_reports() -> Result<()> {
+    fn large_string() -> String {
+        let mut s = String::with_capacity(1024 * 1024);
+        s.push('a');
+        s
+    }
+    let mut item = report(NOW);
+    item.source = large_string();
+    item.summary.title = large_string();
+    item.description = Some(large_string());
+    let mut checks = Vec::with_capacity(65536);
+    checks.push(Check {
+        name: large_string(),
+        outcome: Outcome::Pending,
+    });
+    item.checks = Some(Checks::Complete(checks));
+    let mut cache = Cache::default();
+    cache.observe(item, NOW)?;
+    let saved = cache.get(&key(), NOW).unwrap();
+    let Checks::Complete(checks) = &saved.checks.as_ref().unwrap().value else {
+        return Err(Error::Invalid("missing checks"));
+    };
+    assert!(checks.capacity() < 100);
+    for value in [
+        &saved.summary.source,
+        &saved.summary.value.title,
+        &saved.description.as_ref().unwrap().value,
+        &checks[0].name,
+    ] {
+        assert!(value.capacity() < 1024);
+    }
+    Ok(())
 }

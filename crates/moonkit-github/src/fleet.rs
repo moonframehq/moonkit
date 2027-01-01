@@ -2,7 +2,7 @@
 //! authentication belong to the app.
 
 use {
-    crate::{Cache, Field, Key, Refresh, Resource, Result, UnixMillis},
+    crate::{Cache, Field, Key, Refresh, Resource, Result, State, Summary, UnixMillis},
     serde::{Deserialize, Serialize},
 };
 
@@ -16,6 +16,57 @@ pub struct Request {
     pub since: UnixMillis,
 }
 
+/// A peer request with its originating reader's revision requirement.
+/// Send this value intact and call [`Self::route`] on the receiving peer.
+/// Legacy requests without a revision are still accepted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardedRequest {
+    #[serde(flatten)]
+    pub read: Request,
+    #[serde(default)]
+    requirement: Requirement,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Requirement {
+    #[default]
+    Any,
+    Revision {
+        head_oid: String,
+        base_branch: String,
+        updated_at: UnixMillis,
+        state: State,
+    },
+    // The reader kept an ordering guard but evicted the full revision.
+    Fetch,
+}
+
+impl Requirement {
+    pub(crate) fn accepts(&self, summary: &Summary) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Fetch => false,
+            Self::Revision {
+                head_oid,
+                base_branch,
+                updated_at,
+                state,
+            } => summary.revision() == (head_oid, base_branch, *updated_at, *state),
+        }
+    }
+}
+
+impl From<&Summary> for Requirement {
+    fn from(summary: &Summary) -> Self {
+        Self::Revision {
+            head_oid: summary.head_oid.clone(),
+            base_branch: summary.base_branch.clone(),
+            updated_at: summary.updated_at,
+            state: summary.state,
+        }
+    }
+}
+
 /// Only a local [`Refresh::Fetch`] starts an upstream request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
@@ -25,7 +76,7 @@ pub enum Route<M> {
     /// excludes the millisecond of the forwarding reader's last webhook.
     Forward {
         owner: M,
-        request: Request,
+        request: ForwardedRequest,
     },
 }
 
@@ -42,19 +93,55 @@ impl Request {
         me: &M,
         peers: impl IntoIterator<Item = M>,
     ) -> Result<Route<M>> {
-        if let Some(answer) = cache.ready(&self.key, self.resource, &self.fields, self.since, now) {
+        self.route_for(&Requirement::Any, cache, now, me, peers)
+    }
+
+    fn route_for<M: Ord>(
+        &self,
+        requirement: &Requirement,
+        cache: &mut Cache,
+        now: UnixMillis,
+        me: &M,
+        peers: impl IntoIterator<Item = M>,
+    ) -> Result<Route<M>> {
+        if let Some(answer) = cache.ready(
+            &self.key,
+            self.resource,
+            &self.fields,
+            self.since,
+            now,
+            requirement,
+        )? {
             return Ok(Route::Local(answer));
         }
-        if let Some(owner) = peers.into_iter().min().filter(|owner| owner < me) {
-            let since = cache.shared_since(&self.key, self.since)?;
-            return Ok(Route::Forward {
-                owner,
-                request: Request {
+        let Some(owner) = peers.into_iter().min().filter(|owner| owner < me) else {
+            return cache.claim(&self.key, now).map(Route::Local);
+        };
+        let (since, requirement) = cache.forward(self, requirement, now);
+        Ok(Route::Forward {
+            owner,
+            request: ForwardedRequest {
+                read: Request {
                     since,
                     ..self.clone()
                 },
-            });
-        }
-        cache.claim(&self.key, now).map(Route::Local)
+                requirement,
+            },
+        })
+    }
+}
+
+impl ForwardedRequest {
+    /// Route as in [`Request::route`]. A cache hit must also satisfy the
+    /// original reader's revision. Leases and quota pauses still apply.
+    pub fn route<M: Ord>(
+        &self,
+        cache: &mut Cache,
+        now: UnixMillis,
+        me: &M,
+        peers: impl IntoIterator<Item = M>,
+    ) -> Result<Route<M>> {
+        self.read
+            .route_for(&self.requirement, cache, now, me, peers)
     }
 }

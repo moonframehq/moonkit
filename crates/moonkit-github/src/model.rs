@@ -167,14 +167,16 @@ pub struct Report {
 
 // GitHub timestamps can be ahead of the receiving computer. Bound the
 // difference against receipt, not request start (a PR can change in flight).
-const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
+pub(crate) const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
 
 impl Summary {
-    pub(crate) fn same_revision(&self, other: &Self) -> bool {
-        self.head_oid == other.head_oid
-            && self.base_branch == other.base_branch
-            && self.updated_at == other.updated_at
-            && self.state == other.state
+    pub(crate) fn revision(&self) -> (&str, &str, UnixMillis, State) {
+        (
+            &self.head_oid,
+            &self.base_branch,
+            self.updated_at,
+            self.state,
+        )
     }
 
     fn validate(&self, received: UnixMillis) -> Result<()> {
@@ -209,6 +211,33 @@ fn validate_observation(source: &str, observed: UnixMillis, through: UnixMillis)
 }
 
 impl Report {
+    // A caller can reuse a large scratch buffer for a tiny result. Keep
+    // normal growth slack but don't pin that allocation in a shared snapshot.
+    pub(crate) fn compact(&mut self) {
+        fn trim(text: &mut String) {
+            if text.capacity() > text.len().saturating_mul(2) {
+                text.shrink_to_fit();
+            }
+        }
+
+        trim(&mut self.source);
+        trim(&mut self.summary.title);
+        trim(&mut self.summary.head_oid);
+        trim(&mut self.summary.head_branch);
+        trim(&mut self.summary.base_branch);
+        if let Some(description) = &mut self.description {
+            trim(description);
+        }
+        if let Some(Checks::Partial(items) | Checks::Complete(items)) = &mut self.checks {
+            if items.capacity() > items.len().saturating_mul(2) {
+                items.shrink_to_fit();
+            }
+            for item in items {
+                trim(&mut item.name);
+            }
+        }
+    }
+
     pub(crate) fn validate(&self, now: UnixMillis) -> Result<()> {
         validate_observation(&self.source, self.observed, now)?;
         self.summary.validate(now)?;

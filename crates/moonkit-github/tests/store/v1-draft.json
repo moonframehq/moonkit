@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "generation": 0,
+  "entries": [
+    {
+      "key": {
+        "scope": [
+          [
+            "github.com",
+            "user:1"
+          ],
+          "work",
+          "org/repo"
+        ],
+        "number": 7
+      },
+      "snapshot": {
+        "summary": {
+          "observed": 100001,
+          "source": "desktop",
+          "value": {
+            "title": "Fix a bug",
+            "state": "Draft",
+            "head_oid": "abc",
+            "head_branch": "fix",
+            "base_branch": "main",
+            "updated_at": 100000
+          }
+        },
+        "checks": {
+          "observed": 100000,
+          "source": "desktop",
+          "value": {
+            "Complete": [
+              {
+                "name": "build",
+                "outcome": "Passed"
+              }
+            ]
+          }
+        },
+        "review": {
+          "observed": 100000,
+          "source": "desktop",
+          "value": "Approved"
+        },
+        "description": {
+          "observed": 100000,
+          "source": "desktop",
+          "value": "Fixes #6"
+        }
+      },
+      "claim": null,
+      "invalidated": null
+    }
+  ],
+  "limits": []
+}

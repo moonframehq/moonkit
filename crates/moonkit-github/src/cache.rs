@@ -6,11 +6,11 @@ pub(crate) mod sqlite;
 
 use {
     crate::{
-        Account, Budget, Error, Field, Key, Limit, Report, Resource, Result, Scope, Snapshot,
-        UnixMillis, budget::Limits,
+        Account, Budget, Error, Field, Key, Limit, Report, Request, Resource, Result, Scope,
+        Snapshot, UnixMillis, budget::Limits, fleet::Requirement,
     },
     serde::{Deserialize, Serialize},
-    std::sync::Arc,
+    std::{cmp::Reverse, collections::BinaryHeap, io::Write, sync::Arc},
 };
 
 const MAX_PULLS: usize = 512;
@@ -20,6 +20,27 @@ pub(crate) const MAX_BYTES: usize = 32 * 1024 * 1024;
 // Leave room for the 512 bounded keys, leases and quota records even when
 // all their strings need escaping. A full cache must still accept a pause.
 const SNAPSHOT_BYTES: usize = MAX_BYTES - 4 * 1024 * 1024;
+
+// Count the actual escaped JSON without retaining a second copy of the snapshot.
+#[derive(Default)]
+struct EncodedSize(usize);
+
+impl Write for EncodedSize {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn snapshot_bytes(snapshot: &Snapshot) -> Result<usize> {
+    let mut size = EncodedSize::default();
+    serde_json::to_writer(&mut size, snapshot)?;
+    Ok(size.0)
+}
 
 /// A single worker's right to finish one request on the issuing store.
 /// Keep this with the coordinator. Workers return a [`Report`].
@@ -46,11 +67,39 @@ struct Claim {
     #[serde(default)]
     id: [u8; 16],
     generation: u64,
+    #[serde(default)]
+    issued: Option<UnixMillis>,
     expires: UnixMillis,
     superseded: bool,
 }
 
+// A webhook must leave room for at least one finite lease. The maximum
+// timestamp is not a usable retry deadline in persisted data.
+fn expiry(start: UnixMillis) -> Result<UnixMillis> {
+    start
+        .0
+        .checked_add(LEASE_MS)
+        .filter(|&at| at < i64::MAX)
+        .map(UnixMillis)
+        .ok_or(Error::Invalid("refresh time"))
+}
+
 impl Claim {
+    fn validate(&self, generation: u64) -> Result<()> {
+        if self.generation == 0
+            || self.generation > generation
+            || self.expires.0 == i64::MAX
+            || self
+                .issued
+                .map(expiry)
+                .transpose()?
+                .is_some_and(|end| end != self.expires)
+        {
+            return Err(Error::Invalid("refresh claim"));
+        }
+        Ok(())
+    }
+
     fn matches(&self, lease: &Lease) -> bool {
         self.generation == lease.claim.generation && self.id == lease.claim.id
     }
@@ -140,25 +189,20 @@ impl Cache {
 
     fn validate(&mut self) -> Result<()> {
         self.limits.validate()?;
+        if self.generation == u64::MAX {
+            return Err(Error::Invalid("claim generation"));
+        }
         if self.entries.len() > MAX_PULLS {
             return Err(Error::Capacity);
         }
         let mut keys = std::collections::HashSet::new();
         let mut remaining = SNAPSHOT_BYTES;
         for entry in &mut self.entries {
-            if !keys.insert(&entry.key)
-                || entry
-                    .claim
-                    .as_ref()
-                    .is_some_and(|claim| claim.generation > self.generation)
-            {
+            entry.restore(self.generation)?;
+            if !keys.insert(&entry.key) {
                 return Err(Error::Invalid("cache entry"));
             }
-            if let Some(snapshot) = &entry.snapshot {
-                entry.validate(snapshot)?;
-                entry.bytes = serde_json::to_vec(snapshot)?.len();
-                remaining = remaining.checked_sub(entry.bytes).ok_or(Error::Capacity)?;
-            }
+            remaining = remaining.checked_sub(entry.bytes).ok_or(Error::Capacity)?;
         }
         Ok(())
     }
@@ -189,9 +233,7 @@ impl Cache {
                 .filter(|(_, entry)| entry.active(now).is_none())
                 .min_by_key(|(_, entry)| {
                     entry
-                        .snapshot
-                        .as_ref()
-                        .map(|s| s.summary.observed)
+                        .observed()
                         .max(entry.invalidated.map(Invalidation::cutoff))
                 })
                 .map(|(i, _)| i)
@@ -213,7 +255,7 @@ impl Cache {
         since: UnixMillis,
         now: UnixMillis,
     ) -> Result<Refresh> {
-        if let Some(answer) = self.ready(key, resource, fields, since, now) {
+        if let Some(answer) = self.ready(key, resource, fields, since, now, &Requirement::Any)? {
             return Ok(answer);
         }
         self.claim(key, now)
@@ -226,36 +268,58 @@ impl Cache {
         fields: &[Field],
         since: UnixMillis,
         now: UnixMillis,
-    ) -> Option<Refresh> {
+        requirement: &Requirement,
+    ) -> Result<Option<Refresh>> {
+        let mut earliest = since;
         if let Some(entry) = self.entries.iter().find(|e| &e.key == key) {
-            if entry.fresh(fields, since, now) {
-                return Some(Refresh::Fresh);
+            entry.check_clock(now)?;
+            if let Some(mark) = entry.invalidated {
+                earliest = earliest.max(mark.cutoff());
+            }
+            if entry.fresh(fields, since, now, requirement) {
+                return Ok(Some(Refresh::Fresh));
             }
             if let Some(claim) = entry.active(now) {
-                return Some(Refresh::InFlight(claim.expires));
+                return Ok(Some(Refresh::InFlight(claim.expires)));
             }
         }
-        self.budget(key.scope.account(), resource, now)
+        Ok(self
+            .budget(key.scope.account(), resource, now)
             .paused_until
-            .max((since > now).then_some(since))
-            .map(Refresh::Paused)
+            .max((earliest > now).then_some(earliest))
+            .map(Refresh::Paused))
     }
 
-    pub(crate) fn shared_since(&self, key: &Key, since: UnixMillis) -> Result<UnixMillis> {
-        let Some(mark) = self
-            .entries
-            .iter()
-            .find(|e| &e.key == key)
-            .and_then(|e| e.invalidated)
-        else {
-            return Ok(since);
+    pub(crate) fn forward(
+        &self,
+        read: &Request,
+        requirement: &Requirement,
+        now: UnixMillis,
+    ) -> (UnixMillis, Requirement) {
+        let Some(entry) = self.entries.iter().find(|e| e.key == read.key) else {
+            return (read.since, requirement.clone());
         };
-        let after = mark
-            .cutoff()
-            .0
-            .checked_add(1)
-            .ok_or(Error::Invalid("time"))?;
-        Ok(since.max(UnixMillis(after)))
+        let mut since = read.since;
+        if let Some(mark) = entry.invalidated {
+            // Both invalidation and restore check that a full lease still fits.
+            since = since.max(UnixMillis(mark.cutoff().0 + 1));
+        }
+        let snapshot = entry.available(now);
+        // Older complete pages cannot replace newer partial results.
+        if read.fields.contains(&Field::CompleteChecks)
+            && let Some(at) = snapshot.and_then(|s| s.observed(Field::Checks))
+        {
+            since = since.max(at);
+        }
+        let required = match requirement {
+            Requirement::Any => match snapshot {
+                Some(s) => Requirement::from(&s.summary.value),
+                None if entry.observed().is_some() => Requirement::Fetch,
+                None => Requirement::Any,
+            },
+            Requirement::Revision { .. } | Requirement::Fetch => requirement.clone(),
+        };
+        (since, required)
     }
 
     pub(crate) fn claim(&mut self, key: &Key, now: UnixMillis) -> Result<Refresh> {
@@ -264,8 +328,10 @@ impl Cache {
         let claim = Claim {
             id,
             superseded: false,
-            generation: self.generation.checked_add(1).ok_or(Error::Capacity)?,
-            expires: UnixMillis(now.0.checked_add(LEASE_MS).ok_or(Error::Invalid("time"))?),
+            // The random id still distinguishes leases at the counter ceiling.
+            generation: (self.generation + 1).min(u64::MAX - 1),
+            issued: Some(now),
+            expires: expiry(now)?,
         };
         let entry = self.entry(key, now)?;
         entry.claim = Some(claim.clone());
@@ -293,6 +359,7 @@ impl Cache {
     /// entry bound and eviction policy with snapshots. Returns
     /// [`Error::Capacity`] if every slot is held by an active reader.
     pub fn invalidate(&mut self, key: &Key, now: UnixMillis) -> Result<()> {
+        expiry(now)?;
         self.entry(key, now)?.invalidate(now);
         Ok(())
     }
@@ -332,33 +399,35 @@ impl Cache {
             return Ok(false);
         }
         let entry = self.entry(&report.key, now)?;
+        entry.check_clock(now)?;
         let Some(snapshot) = entry.merge(report, now, origin) else {
             return Ok(false);
         };
-        entry.bytes = serde_json::to_vec(&snapshot)?.len();
+        entry.bytes = snapshot_bytes(&snapshot)?;
         entry.snapshot = Some(Arc::clone(&snapshot));
 
         // A burst of large descriptions can reach the byte limit before
         // the count limit. Drop data, never the in-flight claim for it.
         let mut used = self.entries.iter().map(|entry| entry.bytes).sum::<usize>();
+        if used <= SNAPSHOT_BYTES {
+            return Ok(true);
+        }
+        // One large report can displace many small ones. Rank the candidates
+        // once, preserving slot order for equally old snapshots.
+        let mut candidates: BinaryHeap<_> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, entry)| {
+                let old = entry.snapshot.as_ref()?;
+                (!Arc::ptr_eq(old, &snapshot)).then_some(Reverse((old.summary.observed, slot)))
+            })
+            .collect();
         while used > SNAPSHOT_BYTES {
-            // Empty slots can still hold claims or webhook cutoffs. Only
-            // rank actual snapshots, excluding the one we just installed.
-            let (_, oldest) = self
-                .entries
-                .iter_mut()
-                .filter_map(|entry| {
-                    let candidate = entry.snapshot.as_ref()?;
-                    if Arc::ptr_eq(candidate, &snapshot) {
-                        return None;
-                    }
-                    Some((candidate.summary.observed, entry))
-                })
-                .min_by_key(|(observed, _)| *observed)
-                .ok_or(Error::Capacity)?;
+            let Reverse((_, slot)) = candidates.pop().ok_or(Error::Capacity)?;
+            let oldest = &mut self.entries[slot];
             used -= oldest.bytes;
-            oldest.snapshot = None;
-            oldest.bytes = 0;
+            oldest.evict();
         }
         Ok(true)
     }

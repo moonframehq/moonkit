@@ -1,8 +1,11 @@
 //! Order summaries by upstream revision, then request start. Details can
 //! arrive independently, but can only be combined within the same revision.
 use {
-    super::{Claim, Invalidation, Origin, RETAIN_MS},
-    crate::{Checks, Field, Key, Report, Sample, Snapshot, State, UnixMillis},
+    super::{Claim, Invalidation, LEASE_MS, Origin, RETAIN_MS},
+    crate::{
+        Checks, Error, Field, Key, Report, Result, Sample, Snapshot, State, UnixMillis,
+        fleet::Requirement, model::CLOCK_SKEW_MS,
+    },
     serde::{Deserialize, Serialize},
     std::sync::Arc,
 };
@@ -26,10 +29,31 @@ impl Details {
     }
 }
 
+// Retain the ordering information even when the byte budget evicts all
+// display data. The key and its claim can outlive that data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Stamp {
+    observed: UnixMillis,
+    updated_at: UnixMillis,
+    state: State,
+}
+
+impl From<&Snapshot> for Stamp {
+    fn from(snapshot: &Snapshot) -> Self {
+        Self {
+            observed: snapshot.summary.observed,
+            updated_at: snapshot.summary.value.updated_at,
+            state: snapshot.summary.value.state,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Entry {
     pub(super) key: Key,
     pub(super) snapshot: Option<Arc<Snapshot>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    evicted: Option<Stamp>,
     #[serde(skip)]
     pub(super) bytes: usize,
     pub(super) claim: Option<Claim>,
@@ -45,6 +69,7 @@ impl Entry {
         Self {
             key,
             snapshot: None,
+            evicted: None,
             bytes: 0,
             claim: None,
             invalidated: None,
@@ -53,7 +78,25 @@ impl Entry {
         }
     }
 
-    pub(super) fn validate(&self, snapshot: &Snapshot) -> crate::Result<()> {
+    pub(super) fn restore(&mut self, generation: u64) -> Result<()> {
+        if let Some(claim) = &self.claim {
+            claim.validate(generation)?;
+        }
+        if let Some(mark) = self.invalidated {
+            super::expiry(mark.cutoff())?;
+        }
+        if let Some(stamp) = self.evicted {
+            let received = self.received.ok_or(Error::Invalid("evicted snapshot"))?;
+            if self.snapshot.is_some()
+                || !(0..RETAIN_MS).contains(&received.0.saturating_sub(stamp.observed.0))
+                || stamp.updated_at.0 > received.0.saturating_add(CLOCK_SKEW_MS)
+            {
+                return Err(Error::Invalid("evicted snapshot"));
+            }
+        }
+        let Some(snapshot) = &mut self.snapshot else {
+            return Ok(());
+        };
         let observed = snapshot.summary.observed;
         // Old files stored only request start. A report could spend at
         // most the retention interval in transit before being accepted.
@@ -61,9 +104,36 @@ impl Entry {
             .received
             .unwrap_or_else(|| UnixMillis(observed.0.saturating_add(RETAIN_MS - 1)));
         if received.0.saturating_sub(observed.0) >= RETAIN_MS {
-            return Err(crate::Error::Invalid("receipt time"));
+            return Err(Error::Invalid("receipt time"));
         }
-        snapshot.validate(received)
+        snapshot.validate(received)?;
+        if self.received.is_none() {
+            // The original v1 writer carried details across changes of state
+            // and update time, even within one millisecond. Only the summary
+            // has a provable revision.
+            let old = Arc::make_mut(snapshot);
+            old.checks = None;
+            old.review = None;
+            old.description = None;
+            self.received = Some(received);
+            self.at_cutoff = Details::default();
+        }
+        self.bytes = super::snapshot_bytes(snapshot)?;
+        Ok(())
+    }
+
+    pub(super) fn evict(&mut self) {
+        self.evicted = self.snapshot.take().as_deref().map(Stamp::from);
+        self.bytes = 0;
+        self.at_cutoff = Details::default();
+    }
+
+    pub(super) fn observed(&self) -> Option<UnixMillis> {
+        self.stamp().map(|stamp| stamp.observed)
+    }
+
+    fn stamp(&self) -> Option<Stamp> {
+        self.snapshot.as_deref().map(Stamp::from).or(self.evicted)
     }
 
     pub(super) fn available(&self, now: UnixMillis) -> Option<&Snapshot> {
@@ -73,8 +143,22 @@ impl Entry {
         })
     }
 
+    pub(super) fn check_clock(&self, now: UnixMillis) -> Result<()> {
+        if self
+            .invalidated
+            .is_some_and(|mark| mark.cutoff().0 > now.0.saturating_add(CLOCK_SKEW_MS))
+        {
+            return Err(Error::Invalid("webhook cutoff"));
+        }
+        Ok(())
+    }
+
     pub(super) fn active(&self, now: UnixMillis) -> Option<&Claim> {
-        self.claim.as_ref().filter(|claim| claim.expires > now)
+        self.claim.as_ref().filter(|claim| {
+            // Earlier files omitted the issue time. A future expiry alone
+            // must never keep a reader waiting longer than a lease.
+            (1..=LEASE_MS).contains(&claim.expires.0.saturating_sub(now.0))
+        })
     }
 
     pub(super) fn invalidate(&mut self, now: UnixMillis) {
@@ -86,10 +170,19 @@ impl Entry {
         }
     }
 
-    pub(super) fn fresh(&self, fields: &[Field], since: UnixMillis, now: UnixMillis) -> bool {
+    pub(super) fn fresh(
+        &self,
+        fields: &[Field],
+        since: UnixMillis,
+        now: UnixMillis,
+        requirement: &Requirement,
+    ) -> bool {
         let Some(snapshot) = self.available(now) else {
             return false;
         };
+        if !requirement.accepts(&snapshot.summary.value) {
+            return false;
+        }
         match self.invalidated {
             None => snapshot.covers(fields, since),
             Some(Invalidation::Pending(_)) => false,
@@ -107,7 +200,7 @@ impl Entry {
 
     pub(super) fn merge(
         &mut self,
-        report: Report,
+        mut report: Report,
         now: UnixMillis,
         origin: Origin,
     ) -> Option<Arc<Snapshot>> {
@@ -120,8 +213,7 @@ impl Entry {
         // A newer upstream revision wins even if its request started
         // earlier. Expiry must never reopen a confirmed merge.
         let mut replace_summary = true;
-        if let Some(old) = self.snapshot.as_deref() {
-            let current = &old.summary.value;
+        if let Some(current) = self.stamp() {
             if current.updated_at > report.summary.updated_at
                 || (current.state == State::Merged && report.summary.state != State::Merged)
             {
@@ -129,13 +221,13 @@ impl Entry {
             }
             replace_summary = report.summary.updated_at > current.updated_at
                 || (report.summary.state == State::Merged && current.state != State::Merged)
-                || at > old.summary.observed
-                || (at == old.summary.observed
+                || at > current.observed
+                || (at == current.observed
                     && matches!(self.invalidated, Some(Invalidation::Pending(_))));
         }
         let previous = self
             .available(now)
-            .filter(|old| old.summary.value.same_revision(&report.summary));
+            .filter(|old| old.summary.value.revision() == report.summary.revision());
         if !replace_summary && previous.is_none() {
             return None;
         }
@@ -168,6 +260,7 @@ impl Entry {
         }
 
         // Clone only groups we retain, and only after excluding no-op replays.
+        report.compact();
         let mut next = Snapshot::from(report);
         if let Some(old) = previous {
             if !replace_summary {
@@ -183,6 +276,7 @@ impl Entry {
                 next.description.clone_from(&old.description);
             }
         }
+        self.evicted = None;
         if replace_summary {
             self.received = Some(now);
         }

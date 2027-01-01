@@ -3,6 +3,8 @@ use {super::*, serde_json::Value};
 fn saved() -> Result<Value> {
     let mut cache = Cache::default();
     cache.observe(report(NOW), NEXT)?;
+    cache.invalidate(&key(), NEXT)?;
+    claim(&mut cache, NEXT)?;
     cache.record_limit(
         key().scope.account(),
         Limit::Primary(API, Quota {
@@ -18,15 +20,14 @@ fn saved() -> Result<Value> {
 #[test]
 fn original_v1_cache_without_receipts_or_boundary_proofs_remains_readable() -> Result<()> {
     let mut old = saved()?;
+    old["entries"][0]["claim"] = Value::Null;
+    old["entries"][0]["invalidated"] = Value::Null;
     old.as_object_mut().unwrap().remove("limits_at");
     let entry = old["entries"][0].as_object_mut().unwrap();
     entry.remove("received");
     entry.remove("at_cutoff");
     let mut c = Cache::decode(&serde_json::to_vec(&old)?)?;
-    assert_eq!(
-        c.begin(&key(), API, &[Field::CompleteChecks], NOW, NEXT)?,
-        Refresh::Fresh
-    );
+    assert_eq!(c.begin(&key(), API, &[], NOW, NEXT)?, Refresh::Fresh);
     assert_eq!(
         c.budget(key().scope.account(), API, NEXT)
             .quota
@@ -40,6 +41,10 @@ fn original_v1_cache_without_receipts_or_boundary_proofs_remains_readable() -> R
 #[test]
 fn invalid_saved_data_is_rejected_without_replacing_the_file_or_database_rows() -> Result<()> {
     for (path, bad) in [
+        ("/generation", u64::MAX.into()),
+        ("/entries/0/claim/expires", i64::MAX.into()),
+        ("/entries/0/claim/expires", RESET.0.into()),
+        ("/entries/0/invalidated/Pending", i64::MAX.into()),
         ("/limits/0/1/Primary/1/limit", 0.into()),
         ("/limits/0/1/Primary/1/reset", i64::MAX.into()),
         ("/limits/0/1/Primary/1/remaining", 101.into()),
@@ -166,4 +171,116 @@ fn opening_another_sqlite_handle_keeps_the_parent_write_lock() -> Result<()> {
         );
         Ok(())
     })
+}
+
+// Written by 0d95b66 after a full Open report followed by a summary-only update.
+#[test]
+fn legacy_details_without_revision_proof_are_due_even_after_another_restart() -> Result<()> {
+    for (bytes, field) in [
+        (include_str!("v1-draft.json"), Field::Review),
+        (include_str!("v1-updated.json"), Field::CompleteChecks),
+    ] {
+        let cache = Cache::decode(bytes.as_bytes())?;
+        let mut cache = Cache::decode(&cache.encode()?)?;
+        assert_eq!(cache.begin(&key(), API, &[], NOW, NEXT)?, Refresh::Fresh);
+        assert!(!cache.get(&key(), NEXT).unwrap().covers(&[field], NOW));
+        assert!(matches!(
+            cache.begin(&key(), API, &[field], NOW, NEXT)?,
+            Refresh::Fetch(_)
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, feature = "sqlite"))]
+#[test]
+fn sqlite_paths_are_literal_private_files_even_for_special_names() -> Result<()> {
+    use {
+        moonkit_github::SqliteStore,
+        std::{env, fs, os::unix::fs::PermissionsExt, process::Command},
+    };
+    const CHILD: &str = "MOONKIT_GITHUB_PATH_PROBE";
+    if env::var_os(CHILD).is_some() {
+        for name in [":memory:", "file:cache.db", "file:test?mode=memory"] {
+            SqliteStore::open(name)?.transaction(|c| c.observe(report(NOW), NOW))?;
+            let file = fs::metadata(name)?;
+            assert!(file.len() > 0);
+            assert_eq!(file.permissions().mode() & 0o077, 0);
+            assert!(SqliteStore::open(name)?.transaction(|c| Ok(c.get(&key(), NEXT).is_some()))?);
+        }
+        assert!(!std::path::Path::new("cache.db").exists());
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let child = Command::new(env::current_exe()?)
+        .args([
+            "--exact",
+            "persistence::sqlite_paths_are_literal_private_files_even_for_special_names",
+        ])
+        .current_dir(dir.path())
+        .env(CHILD, "1")
+        .output()?;
+    assert!(
+        child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+        "{child:?}"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_checks_all_slot_lengths_and_types_before_decoding_any_payload() -> Result<()> {
+    use moonkit_github::SqliteStore;
+    const MIB: i64 = 1024 * 1024;
+    for lengths in [&[33 * MIB][..], &[16 * MIB, 17 * MIB]] {
+        let conn = rusqlite::Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE moonkit_github(slot INTEGER PRIMARY KEY, data BLOB NOT NULL)",
+        )?;
+        for (slot, length) in lengths.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO moonkit_github VALUES (?, zeroblob(?))",
+                (slot as i64, length),
+            )?;
+        }
+        let store = SqliteStore::new(conn)?;
+        assert!(matches!(
+            store.transaction(|_| Ok(())),
+            Err(Error::Capacity)
+        ));
+    }
+    let conn = rusqlite::Connection::open_in_memory()?;
+    conn.execute_batch(
+        "CREATE TABLE moonkit_github(slot INTEGER PRIMARY KEY, data BLOB NOT NULL);
+        INSERT INTO moonkit_github VALUES (0, 'text')",
+    )?;
+    assert!(matches!(
+        SqliteStore::new(conn)?.transaction(|_| Ok(())),
+        Err(Error::Invalid(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn legacy_leases_and_webhooks_are_bounded_by_the_readers_clock() -> Result<()> {
+    let mut data = saved()?;
+    let entry = &mut data["entries"][0];
+    entry["claim"].as_object_mut().unwrap().remove("issued");
+    entry["claim"]["expires"] = RESET.0.into();
+    let mut cache = Cache::decode(&serde_json::to_vec(&data)?)?;
+    assert_eq!(
+        cache.begin(&key(), API, &[], NOW, NOW)?,
+        Refresh::Paused(NEXT)
+    );
+    let lease = claim(&mut cache, NEXT)?;
+    assert!(cache.finish(&lease, report(NEXT), NEXT)?);
+    data["entries"][0]["invalidated"]["Pending"] = (NEXT.0 + 300_001).into();
+    let mut cache = Cache::decode(&serde_json::to_vec(&data)?)?;
+    assert!(matches!(
+        cache.begin(&key(), API, &[], NOW, NEXT),
+        Err(Error::Invalid(_))
+    ));
+    cache.forget_scope(&key().scope);
+    claim(&mut cache, NEXT)?;
+    Ok(())
 }

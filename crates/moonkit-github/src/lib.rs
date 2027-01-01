@@ -40,7 +40,7 @@ pub use {
         budget::{Budget, Limit, Quota, Resource},
         cache::{Cache, Lease, Refresh},
         error::{Error, Result},
-        fleet::{Request, Route},
+        fleet::{ForwardedRequest, Request, Route},
         model::{
             Account, Check, Checks, Field, Key, Outcome, Report, Review, Sample, Scope, Snapshot,
             State, Summary,
