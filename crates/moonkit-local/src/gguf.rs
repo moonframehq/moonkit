@@ -214,7 +214,7 @@ impl Model {
                 .map_err(native)?;
             let (text, stop) = filter.push(&piece);
             output.push(&text)?;
-            if stop {
+            if stop || request.generation == crate::provider::Generation::Probe {
                 break;
             }
             batch.clear();

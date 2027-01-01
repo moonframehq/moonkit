@@ -69,6 +69,10 @@ impl LlmProvider for LazyLocalLlmProvider {
         self.context.load(Ordering::Relaxed)
     }
 
+    async fn probe(&self) -> moonkit_llm::Result<()> {
+        self.model().await?.probe().await
+    }
+
     async fn complete(
         &self,
         messages: &[ChatMessage],

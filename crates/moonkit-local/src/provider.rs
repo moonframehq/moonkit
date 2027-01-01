@@ -72,7 +72,14 @@ pub(crate) struct Worker {
     pub stopped: oneshot::Receiver<()>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Generation {
+    Probe,
+    Answer,
+}
+
 pub(crate) struct Request {
+    pub generation: Generation,
     pub messages: Vec<ChatMessage>,
     pub tools: Vec<Value>,
     pub tx: mpsc::Sender<StreamEvent>,
@@ -281,6 +288,25 @@ impl LlmProvider for LocalLlmProvider {
         self.backend == Backend::Gguf
     }
 
+    async fn probe(&self) -> moonkit_llm::Result<()> {
+        // The worker stops at the first piece. Keep the receiver alive until
+        // it acknowledges the stop, since dropping a live MLX stream kills it.
+        let mut events = self.generate(vec![ChatMessage::user("ping")], vec![], Generation::Probe);
+        while let Some(event) = events.next().await {
+            match event {
+                StreamEvent::Done(_) => return Ok(()),
+                StreamEvent::Error(error) => return Err(error),
+                StreamEvent::Delta(_)
+                | StreamEvent::ReasoningDelta(_)
+                | StreamEvent::ProviderRaw(_)
+                | StreamEvent::ToolCallStart { .. }
+                | StreamEvent::ToolCallArgumentsDelta { .. }
+                | StreamEvent::ToolCallComplete { .. } => continue,
+            }
+        }
+        Err(Failure::UnexpectedEof)
+    }
+
     async fn complete(
         &self,
         messages: &[ChatMessage],
@@ -345,6 +371,17 @@ impl LlmProvider for LocalLlmProvider {
     }
 
     fn stream_with_tools(&self, messages: Vec<ChatMessage>, tools: Vec<Value>) -> EventStream<'_> {
+        self.generate(messages, tools, Generation::Answer)
+    }
+}
+
+impl LocalLlmProvider {
+    fn generate(
+        &self,
+        messages: Vec<ChatMessage>,
+        tools: Vec<Value>,
+        generation: Generation,
+    ) -> EventStream<'_> {
         Box::pin(async_stream::stream! {
             if !self.supports_tools() && !tools.is_empty(){
                 yield StreamEvent::Error(Failure::UnsupportedTools{provider:self.name().into()});
@@ -356,7 +393,7 @@ impl LlmProvider for LocalLlmProvider {
             };
             let (tx,mut rx)=mpsc::channel(8);
             let (terminal,done)=oneshot::channel();
-            if queue.send(Request{messages,tools,tx,lease,terminal}).await.is_err(){
+            if queue.send(Request{generation,messages,tools,tx,lease,terminal}).await.is_err(){
                 yield StreamEvent::Error(Failure::Unavailable);
                 return;
             }

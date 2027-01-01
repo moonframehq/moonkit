@@ -170,3 +170,42 @@ async fn packaged_probe_checks_the_same_isolated_worker_without_loading_weights(
     }
     assert!(empty.path().read_dir().unwrap().next().is_none());
 }
+
+#[tokio::test]
+async fn probe_finishes_generation_before_reusing_the_worker() {
+    use moonkit_llm::LlmProvider;
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path()).unwrap();
+    let script = r#"
+input()
+print('{"type":"ready","bytes":32,"context":512}')
+for expected in ["stop", "continue"]:
+    input()
+    print('{"type":"delta","text":"answer"}')
+    assert input() == expected
+    print('{"type":"done","input_tokens":2,"output_tokens":1}')
+input()
+"#;
+    let (process, context, bytes) = Process::launch(python(Path::new("python3"), script), &config)
+        .await
+        .unwrap();
+    let model = crate::LocalLlmProvider::from_worker(
+        "fixture".into(),
+        Backend::Mlx,
+        process.worker(config),
+        context,
+        bytes,
+        crate::provider::Clock::new(|| NonZeroU64::MIN),
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let messages = [ChatMessage::user("hi")];
+        let (probe, answer) =
+            tokio::join!(biased; model.check_availability(),model.complete(&messages,&[]));
+        probe.unwrap();
+        assert_eq!(answer.unwrap().text.as_deref(), Some("answer"));
+        assert!(model.is_loaded());
+        assert!(model.unload().await);
+    })
+    .await
+    .unwrap();
+}

@@ -141,11 +141,12 @@ impl Process {
                 Frame::Delta { text } => {
                     let (text, stop) = filter.push(&text);
                     send(request, text).await?;
-                    let answer: &[u8] = if stop {
-                        b"stop\n"
-                    } else {
-                        b"continue\n"
-                    };
+                    let answer: &[u8] =
+                        if stop || request.generation == crate::provider::Generation::Probe {
+                            b"stop\n"
+                        } else {
+                            b"continue\n"
+                        };
                     self.input
                         .write_all(answer)
                         .await
