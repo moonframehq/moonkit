@@ -212,7 +212,8 @@ fn dispatch(
         "glob" => search::glob(dir, path, args),
         "read_file" => files::read(dir, path, args),
         "write_file" => edit::create(dir, path, args, check),
-        "edit_file" | "multi_edit" => edit::apply(dir, path, args, name == "multi_edit", check),
+        "edit_file" => edit::apply(dir, path, args, edit::EditKind::Single, check),
+        "multi_edit" => edit::apply(dir, path, args, edit::EditKind::Multiple, check),
         _ => Err(invalid()),
     }
 }

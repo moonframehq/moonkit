@@ -59,8 +59,14 @@ impl Edit<'_> {
     }
 }
 
-fn edits<'a>(args: &'a Value, multi: bool) -> io::Result<Vec<Edit<'a>>> {
-    if !multi {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EditKind {
+    Single,
+    Multiple,
+}
+
+fn edits<'a>(args: &'a Value, kind: EditKind) -> io::Result<Vec<Edit<'a>>> {
+    if kind == EditKind::Single {
         return Ok(vec![Edit {
             old: args["old"].as_str().ok_or_else(invalid)?,
             new: args["new"].as_str().ok_or_else(invalid)?,
@@ -81,7 +87,7 @@ fn edits<'a>(args: &'a Value, multi: bool) -> io::Result<Vec<Edit<'a>>> {
 /// corresponding rows so deletions, trailing whitespace, and line endings
 /// are unambiguous even when later steps edit earlier replacements.
 pub(super) fn preview(path: &str, args: &Value) -> Option<Diff> {
-    let edits = edits(args, true).ok()?;
+    let edits = edits(args, EditKind::Multiple).ok()?;
     let rows = |old: bool| {
         edits
             .iter()
@@ -189,10 +195,10 @@ pub(super) fn apply(
     root: &Dir,
     path: &Path,
     args: &Value,
-    multi: bool,
+    kind: EditKind,
     check: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Value> {
-    let edits = edits(args, multi)?;
+    let edits = edits(args, kind)?;
     let (dir, name) = files::parent(root, path, true)?;
     let file = files::open(&dir, name, true)?;
     // Concurrent tool calls on the same original inode must not race the
@@ -213,7 +219,7 @@ pub(super) fn apply(
         updated = next;
     }
     stage(&dir, &updated, Some(&original), |temp| {
-        let current = files::open(&dir, name, true)?;
+        let current = files::open(&dir, name, false)?;
         if !same_file(&original, &current.metadata()?)
             || files::text(&current, MAX_EDIT_BYTES)? != text
         {
@@ -222,7 +228,7 @@ pub(super) fn apply(
         check()?;
         dir.rename(temp, &dir, name)
     })?;
-    if !multi {
+    if kind == EditKind::Single {
         return Ok(json!({"edited":path}));
     }
     Ok(json!({"edited":path,"edits_applied":counts.len(),"replacements_per_edit":counts}))

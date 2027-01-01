@@ -526,3 +526,16 @@ fn directory_syntax_cannot_write_a_file_with_a_similar_name() -> io::Result<()> 
     assert_eq!(dir.entries()?.count(), 0);
     Ok(())
 }
+
+#[test]
+fn a_second_editor_cannot_publish_between_comparison_and_rename() -> io::Result<()> {
+    let (_temp, dir) = fixture()?;
+    dir.write("note", "original")?;
+    let edit = |new: &str| json!({"path":"note","old":"original","new":new});
+    dispatch(&dir, "edit_file", &edit("first"), || {
+        assert!(workspace(&dir, "edit_file", &edit("second")).is_err());
+        Ok(())
+    })?;
+    assert_eq!(dir.read_to_string("note")?, "first");
+    Ok(())
+}

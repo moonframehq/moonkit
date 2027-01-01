@@ -211,10 +211,19 @@ pub(super) fn open(dir: &Dir, name: &Path, write: bool) -> io::Result<File> {
         File::from(open_child(dir, name, flags)?)
     };
     #[cfg(windows)]
-    let file = dir.open_with(
-        name,
-        cap_std::fs::OpenOptions::new().read(true).write(write),
-    )?;
+    let file = {
+        use cap_std::fs::{OpenOptions, OpenOptionsExt};
+        let mut options = OpenOptions::new();
+        options.read(true).write(write);
+        if write {
+            // Reserve the original file against competing writers until
+            // publication. Readers and the atomic rename still need access.
+            const FILE_SHARE_READ: u32 = 1;
+            const FILE_SHARE_DELETE: u32 = 4;
+            options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
+        }
+        dir.open_with(name, &options)?
+    };
     let actual = file.metadata()?;
     if !actual.is_file() {
         return Err(denied());
