@@ -202,6 +202,34 @@ async fn mlx_publishes_a_complete_tree_and_never_downloads_repository_code() {
 }
 
 #[tokio::test]
+async fn cancelled_mlx_transfer_removes_the_stage_before_retrying() {
+    let (root, cache) = cache().await;
+    let entry = LocalModelEntry::custom_mlx("org/mlx").unwrap();
+    let index = r#"{"weight_map":{"a":"model-1.safetensors"}}"#;
+    let cancel = CancellationToken::new();
+    let hub = Hub::new(&[SHARDS, "{}", index, "fixture"]);
+    let result = cache
+        .ensure_cached(&entry, &hub, &cancel, |event| {
+            if matches!(event, DownloadProgress::Transferring { downloaded, .. } if downloaded > 0)
+            {
+                cancel.cancel();
+            }
+        })
+        .await;
+    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+    let mlx = root.path().join("mlx");
+    assert!(std::fs::read_dir(&mlx).unwrap().next().is_none());
+
+    let retry = Hub::new(&[SHARDS, "{}", index, "fixture"]);
+    let stored = cache
+        .ensure_cached(&entry, &retry, &CancellationToken::new(), |_| {})
+        .await
+        .unwrap();
+    assert_eq!(stored.path, mlx.join("org__mlx"));
+    assert_eq!(std::fs::read_dir(mlx).unwrap().count(), 1);
+}
+
+#[tokio::test]
 async fn unsafe_file_lists_or_missing_shards_fail_before_publishing() {
     let (_root, cache) = cache().await;
     let entry = LocalModelEntry::custom_mlx("org/mlx").unwrap();

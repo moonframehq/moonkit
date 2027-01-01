@@ -13,7 +13,7 @@ use {
     base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD},
     cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt},
     cap_std::fs::{Dir, OpenOptions},
-    futures_util::StreamExt,
+    futures_util::TryStreamExt,
     serde::Deserialize,
     tokio::{
         io::AsyncWriteExt,
@@ -23,13 +23,13 @@ use {
     },
 };
 
-use {
-    super::{
+use crate::{
+    CancellationToken, Error, Result,
+    local::{
         Backend, LocalModelEntry, Source,
         hub::{HubTransport, RemoteFile, cancellable, file_url, mlx_files},
         valid_component,
     },
-    crate::{CancellationToken, Error, Result},
 };
 
 /// Cumulative bytes across all shards, including the current file.
@@ -197,13 +197,17 @@ impl ModelCache {
         let relative = target.relative;
         let path = self.path.join(&relative);
         let root = self.root.clone();
-        let mut stage = disk(move || Stage::create(&root, &relative, target.backend)).await?;
-        let result = cancellable(cancel, stage.transfer(hub, repo, files, &mut progress)).await;
+        let (mut stage, directory) =
+            disk(move || Stage::create(&root, &relative, target.backend)).await?;
+        let result = stage
+            .transfer(directory, hub, repo, files, &mut progress, cancel)
+            .await;
         // A blocking task performs the final check and atomic rename. Error
         // and cancellation paths wait for staging cleanup before returning.
         let cancel = cancel.clone();
         let downloaded_bytes = disk(move || {
-            let result = result.and_then(|bytes| stage.publish(&cancel).map(|()| bytes));
+            let result = result
+                .and_then(|(directory, bytes)| stage.publish(directory, &cancel).map(|()| bytes));
             if let Some(path) = stage.temporary.take()
                 && let Err(e) = stage.parent.remove_dir_all(path)
                 && e.kind() != io::ErrorKind::NotFound
@@ -313,7 +317,6 @@ fn validate(parent: &Dir, name: &Path, backend: Backend) -> Result<()> {
 
 struct Stage {
     parent: Arc<Dir>,
-    directory: Arc<Dir>,
     temporary: Option<PathBuf>,
     destination: PathBuf,
     backend: Backend,
@@ -321,7 +324,7 @@ struct Stage {
 }
 
 impl Stage {
-    fn create(root: &Dir, relative: &Path, backend: Backend) -> Result<Self> {
+    fn create(root: &Dir, relative: &Path, backend: Backend) -> Result<(Self, Dir)> {
         let parent = open_parent(root, relative, Mode::Create)?;
         let destination = PathBuf::from(relative.file_name().ok_or(Error::InvalidLocalModel)?);
         let temporary = PathBuf::from(format!(".download-{:032x}", rand::random::<u128>()));
@@ -330,30 +333,34 @@ impl Stage {
             let _ = parent.remove_dir(&temporary);
             Error::Cache(error)
         })?;
-        Ok(Self {
-            parent: Arc::new(parent),
-            directory: Arc::new(directory),
-            destination,
-            temporary: Some(temporary),
-            backend,
-            runtime: tokio::runtime::Handle::current(),
-        })
+        Ok((
+            Self {
+                parent: Arc::new(parent),
+                destination,
+                temporary: Some(temporary),
+                backend,
+                runtime: tokio::runtime::Handle::current(),
+            },
+            directory,
+        ))
     }
 
     async fn transfer(
         &self,
+        mut directory: Dir,
         hub: &impl HubTransport,
         repo: &str,
         files: Vec<RemoteFile>,
         progress: &mut impl FnMut(DownloadProgress),
-    ) -> Result<u64> {
+        cancel: &CancellationToken,
+    ) -> Result<(Dir, u64)> {
         let mut total = files
             .iter()
             .try_fold(0u64, |sum, f| sum.checked_add(f.size?));
         let mut downloaded = 0u64;
         let mut last = Instant::now();
         for remote in files {
-            let mut reply = hub.get(file_url(repo, &remote.path)?).await?;
+            let mut reply = cancellable(cancel, hub.get(file_url(repo, &remote.path)?)).await?;
             if let (Some(listed), Some(length)) = (remote.size, reply.content_length)
                 && listed != length
             {
@@ -366,25 +373,25 @@ impl Stage {
                 Backend::Gguf => "model.gguf".to_owned(),
                 Backend::Mlx => remote.path,
             };
-            let dir = self.directory.clone();
-            let file = disk(move || {
-                dir.open_with(
-                    &name,
-                    OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .follow(FollowSymlinks::No),
-                )
-                .map(|file| file.into_std())
-                .map_err(Error::Cache)
+            let (dir, file) = disk(move || {
+                let file = directory
+                    .open_with(
+                        &name,
+                        OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .follow(FollowSymlinks::No),
+                    )
+                    .map_err(Error::Cache)?;
+                Ok((directory, file.into_std()))
             })
             .await?;
+            directory = dir;
             let mut file = tokio::fs::File::from_std(file);
             let start = downloaded;
             progress(DownloadProgress::Transferring { downloaded, total });
             let expected = remote.size.or(reply.content_length);
-            while let Some(chunk) = reply.chunks.next().await {
-                let chunk = chunk?;
+            while let Some(chunk) = cancellable(cancel, reply.chunks.try_next()).await? {
                 downloaded = downloaded
                     .checked_add(chunk.len() as u64)
                     .ok_or(Error::InvalidWeights)?;
@@ -403,14 +410,19 @@ impl Stage {
             file.flush().await.map_err(Error::Cache)?;
             progress(DownloadProgress::Transferring { downloaded, total });
         }
-        Ok(downloaded)
+        Ok((directory, downloaded))
     }
 
-    fn publish(&mut self, cancel: &CancellationToken) -> Result<()> {
+    fn publish(&mut self, directory: Dir, cancel: &CancellationToken) -> Result<()> {
         let temporary = self.temporary.as_ref().ok_or(Error::InvalidWeights)?;
+        // cap-std denies delete sharing on Windows. Close the MLX directory
+        // before renaming it. GGUF needs the handle only until its file moves.
         let (dir, name) = match self.backend {
-            Backend::Mlx => (&self.parent, temporary.as_path()),
-            Backend::Gguf => (&self.directory, Path::new("model.gguf")),
+            Backend::Mlx => {
+                drop(directory);
+                (self.parent.as_ref(), temporary.as_path())
+            },
+            Backend::Gguf => (&directory, Path::new("model.gguf")),
         };
         validate(dir, name, self.backend)?;
         if cancel.is_cancelled() {
