@@ -108,7 +108,10 @@ fn normalize_display_name(model_id: &str, display_name: Option<&str>) -> String 
 }
 
 fn is_likely_model_id(model_id: &str) -> bool {
-    if model_id.is_empty() || model_id.len() > 160 {
+    if model_id.is_empty()
+        || model_id.contains(crate::model_id::MODEL_ID_NAMESPACE_SEP)
+        || model_id.len() > 160
+    {
         return false;
     }
     if model_id.chars().any(char::is_whitespace) {

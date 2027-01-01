@@ -199,12 +199,20 @@ fn visibility_distinguishes_user_disabled_support_retest_and_provider_instance()
     let models = model_candidates(
         "custom",
         &entry,
-        ["old", "manual", "hidden", "untested", "chat"]
-            .map(|id| {
-                DiscoveredModel::new(id, id)
-                    .with_created_at(matches!(id, "manual" | "old").then_some(10))
-            })
-            .into(),
+        [
+            "old",
+            "manual",
+            "hidden",
+            "untested",
+            "chat",
+            "a::hidden",
+            "vendor::chat",
+        ]
+        .map(|id| {
+            DiscoveredModel::new(id, id)
+                .with_created_at(matches!(id, "manual" | "old").then_some(10))
+        })
+        .into(),
     );
     let info = UnsupportedModelInfo {
         detail: "not found".into(),

@@ -24,6 +24,9 @@ pub fn model_candidates(
     entry: &ProviderEntry,
     advertised: Vec<DiscoveredModel>,
 ) -> Vec<DiscoveredModel> {
+    // Cached catalogs may predate validation of the instance separator.
+    let mut advertised = advertised;
+    advertised.retain(|model| !model.id.contains("::"));
     let available = merge_discovered_with_fallback_catalog(advertised, fallback_models(kind));
     let manual = normalize_model_list(entry.models.clone());
     let mut models = merge_preferred_and_discovered_models(manual, available);
@@ -118,6 +121,9 @@ impl DisabledModelsStore {
         candidates
             .into_iter()
             .filter(|m| {
+                if m.id.contains("::") {
+                    return false;
+                }
                 let key = namespaced_model_id(instance, &m.id);
                 if self.is_disabled(&key)
                     || self.unsupported_info(&key).is_some()

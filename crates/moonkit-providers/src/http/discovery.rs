@@ -38,7 +38,7 @@ impl Endpoint {
             .header(ACCEPT, "application/json")
             .timeout(Duration::from_secs(15));
         let value = transport::json(transport::send(req).await?).await?;
-        let models = match self.backend {
+        let mut models = match self.backend {
             Backend::NearAi => nearai::parse_models_payload(value)
                 .map_err(|_| Failure::Protocol("invalid NEAR AI catalog".into()))?,
             Backend::Ollama => ollama::models(&value),
@@ -51,6 +51,9 @@ impl Endpoint {
                 crate::parse_models_payload(&value)
             },
         };
+        // Provider instance namespaces are assigned by the host, never by
+        // remote catalogs (including native Ollama and NEAR AI responses).
+        models.retain(|model| !model.id.contains(crate::model_id::MODEL_ID_NAMESPACE_SEP));
         if models.is_empty() {
             return Err(Error::NoModels);
         }
@@ -90,7 +93,10 @@ impl Endpoint {
             models.extend(
                 anthropic::parse_models_payload(&page)
                     .into_iter()
-                    .filter(|m| seen.insert(m.id.clone())),
+                    .filter(|m| {
+                        !m.id.contains(crate::model_id::MODEL_ID_NAMESPACE_SEP)
+                            && seen.insert(m.id.clone())
+                    }),
             );
             if page["has_more"] != true {
                 break;
