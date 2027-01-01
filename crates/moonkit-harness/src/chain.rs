@@ -129,16 +129,24 @@ impl<'a> Chain<'a> {
     }
 
     fn history(&self, turn: &Turn, slot: usize) -> Vec<ChatMessage> {
-        let history = self.origins.view(&turn.messages, slot);
         let Some(compacted) = self
             .compacted
             .as_ref()
             .filter(|cache| cache.destination == slot)
         else {
-            return history.into_owned();
+            return self.origins.view(&turn.messages, slot).into_owned();
         };
         let mut messages = compacted.messages.clone();
-        messages.extend_from_slice(&history[compacted.source_len..]);
+        if compacted.source_len == turn.messages.len() {
+            return messages;
+        }
+        if self.origins.owns_suffix(compacted.source_len, slot) {
+            messages.extend_from_slice(&turn.messages[compacted.source_len..]);
+        } else {
+            // Foreign tool IDs must be reassigned against all existing IDs.
+            let history = self.origins.view(&turn.messages, slot);
+            messages.extend_from_slice(&history[compacted.source_len..]);
+        }
         messages
     }
 

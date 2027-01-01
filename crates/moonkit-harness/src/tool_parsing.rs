@@ -11,7 +11,10 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use moonkit_llm::{ToolCall, decode_tool_call_arguments_from_str};
+use {
+    crate::streaming::MAX_TOOL_CALLS,
+    moonkit_llm::{ToolCall, decode_tool_call_arguments_from_str},
+};
 
 /// Maximum length for synthetic tool call IDs (OpenAI compatibility).
 const SYNTHETIC_TOOL_CALL_ID_MAX_LEN: usize = 40;
@@ -79,6 +82,13 @@ pub fn parse_tool_calls_from_text(text: &str) -> (Vec<ToolCall>, Option<String>)
     // 5. Find bare JSON {"tool": ...} blocks.
     collect_bare_json_blocks(text, &mut blocks);
 
+    // Preserve the overflow sentinel for the runner. Never execute a prefix.
+    if blocks.len() > MAX_TOOL_CALLS {
+        return (
+            blocks.into_iter().map(|block| block.tool_call).collect(),
+            None,
+        );
+    }
     if blocks.is_empty() {
         return (vec![], Some(text.to_string()));
     }
@@ -151,7 +161,9 @@ fn collect_fenced_blocks(text: &str, blocks: &mut Vec<ParsedBlock>) {
     let start_marker = "```tool_call";
     let mut search_from = 0;
 
-    while let Some(start) = text[search_from..].find(start_marker) {
+    while blocks.len() <= MAX_TOOL_CALLS
+        && let Some(start) = text[search_from..].find(start_marker)
+    {
         let abs_start = search_from + start;
         let after_marker = abs_start + start_marker.len();
         let rest = &text[after_marker..];
@@ -178,7 +190,9 @@ fn collect_function_blocks(text: &str, blocks: &mut Vec<ParsedBlock>) {
     let start_marker = "<function=";
     let mut search_from = 0;
 
-    while let Some(start_rel) = text[search_from..].find(start_marker) {
+    while blocks.len() <= MAX_TOOL_CALLS
+        && let Some(start_rel) = text[search_from..].find(start_marker)
+    {
         let abs_start = search_from + start_rel;
         let after_marker = abs_start + start_marker.len();
         let rest = &text[after_marker..];
@@ -188,7 +202,7 @@ fn collect_function_blocks(text: &str, blocks: &mut Vec<ParsedBlock>) {
         };
         let tool_name = rest[..open_end_rel].trim();
         if !is_valid_tool_name(tool_name) {
-            search_from = after_marker;
+            search_from = after_marker + open_end_rel + 1;
             continue;
         }
 
@@ -197,8 +211,7 @@ fn collect_function_blocks(text: &str, blocks: &mut Vec<ParsedBlock>) {
             break;
         };
         let Some(body_end_rel) = after_open.find("</function>") else {
-            search_from = body_start;
-            continue;
+            break;
         };
         let body = &after_open[..body_end_rel];
         let abs_end = body_start + body_end_rel + "</function>".len();
@@ -278,7 +291,9 @@ fn collect_invoke_blocks(text: &str, blocks: &mut Vec<ParsedBlock>) {
     let start_marker = "<invoke";
     let mut search_from = 0;
 
-    while let Some(start_rel) = text[search_from..].find(start_marker) {
+    while blocks.len() <= MAX_TOOL_CALLS
+        && let Some(start_rel) = text[search_from..].find(start_marker)
+    {
         let abs_start = search_from + start_rel;
         let after_marker = abs_start + start_marker.len();
         let rest = &text[after_marker..];
@@ -303,8 +318,7 @@ fn collect_invoke_blocks(text: &str, blocks: &mut Vec<ParsedBlock>) {
             break;
         };
         let Some(body_end_rel) = after_open.find("</invoke>") else {
-            search_from = body_start;
-            continue;
+            break;
         };
         let body = &after_open[..body_end_rel];
         let abs_end = body_start + body_end_rel + "</invoke>".len();
@@ -387,7 +401,9 @@ fn collect_zhipu_blocks(text: &str, blocks: &mut Vec<ParsedBlock>) {
     let close = "</tool_call>";
     let mut cursor = 0;
 
-    while let Some(rel_start) = text[cursor..].find(open) {
+    while blocks.len() <= MAX_TOOL_CALLS
+        && let Some(rel_start) = text[cursor..].find(open)
+    {
         let abs_start = cursor + rel_start;
         let content_start = abs_start + open.len();
         let Some(rel_end) = text[content_start..].find(close) else {
@@ -407,9 +423,7 @@ fn collect_zhipu_blocks(text: &str, blocks: &mut Vec<ParsedBlock>) {
         let name_end = inner.find("<arg_key>").unwrap_or(inner.len());
         let tool_name = inner[..name_end].trim();
         if !is_valid_tool_name(tool_name) {
-            // Not a Zhipu-shaped block — advance past the opener so a later
-            // `<tool_call>` can still match.
-            cursor = abs_start + open.len();
+            cursor = abs_end;
             continue;
         }
 
@@ -462,71 +476,77 @@ fn collect_zhipu_blocks(text: &str, blocks: &mut Vec<ParsedBlock>) {
 // ── Bare JSON parser ────────────────────────────────────────────────────────
 
 fn collect_bare_json_blocks(text: &str, blocks: &mut Vec<ParsedBlock>) {
-    let needle = r#""tool""#;
-    let mut search_from = 0;
-
-    while let Some(hit_rel) = text[search_from..].find(needle) {
-        let abs_hit = search_from + hit_rel;
-
-        // Walk back to find the opening `{`.
-        let Some(obj_start) = text[..abs_hit].rfind('{') else {
-            search_from = abs_hit + needle.len();
-            continue;
-        };
-
-        // Check this range isn't already covered by a fenced/XML block.
-        if blocks
-            .iter()
-            .any(|b| obj_start >= b.start && obj_start < b.end)
-        {
-            search_from = abs_hit + needle.len();
-            continue;
-        }
-
-        // Brace-count to find end of the JSON object.
-        let mut depth = 0i32;
-        let mut in_str = false;
-        let mut escape = false;
-        let mut obj_end = None;
-        for (i, ch) in text[obj_start..].char_indices() {
-            if in_str {
-                if escape {
-                    escape = false;
-                } else if ch == '\\' {
-                    escape = true;
-                } else if ch == '"' {
-                    in_str = false;
+    let mut covered: Vec<_> = blocks.iter().map(|b| (b.start, b.end)).collect();
+    covered.sort_unstable();
+    covered.push((text.len(), text.len()));
+    let mut cursor = 0;
+    for (start, end) in covered {
+        if cursor < start {
+            for range in bare_candidates(&text[cursor..start]) {
+                if blocks.len() > MAX_TOOL_CALLS {
+                    return;
                 }
-                continue;
-            }
-            match ch {
-                '"' => in_str = true,
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        obj_end = Some(obj_start + i + 1);
-                        break;
-                    }
-                },
-                _ => {},
+                let start = cursor + range.start;
+                let end = cursor + range.end;
+                if let Some(tool_call) = try_parse_tool_json(&text[start..end]) {
+                    blocks.push(ParsedBlock {
+                        tool_call,
+                        start,
+                        end,
+                    });
+                }
             }
         }
-
-        let abs_end = obj_end.unwrap_or(text.len());
-        let json_str = &text[obj_start..abs_end];
-
-        if let Some(tc) = try_parse_tool_json(json_str) {
-            blocks.push(ParsedBlock {
-                tool_call: tc,
-                start: obj_start,
-                end: abs_end,
-            });
-            search_from = abs_end;
-        } else {
-            search_from = abs_hit + needle.len();
-        }
+        cursor = cursor.max(end);
     }
+}
+
+// Each candidate owns a disjoint span, including malformed JSON. A second
+// "tool" inside the same object must not trigger another scan or repair.
+fn bare_candidates(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let needle = r#""tool""#;
+    let mut cursor = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let hit = cursor + text[cursor..].find(needle)?;
+            let Some(start) = text[cursor..hit].rfind('{') else {
+                cursor = hit + needle.len();
+                continue;
+            };
+            let obj_start = cursor + start;
+            let mut depth = 0i32;
+            let mut in_str = false;
+            let mut escape = false;
+            let mut obj_end = None;
+            for (i, ch) in text[obj_start..].char_indices() {
+                if in_str {
+                    if escape {
+                        escape = false;
+                    } else if ch == '\\' {
+                        escape = true;
+                    } else if ch == '"' {
+                        in_str = false;
+                    }
+                    continue;
+                }
+                match ch {
+                    '"' => in_str = true,
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            obj_end = Some(obj_start + i + 1);
+                            break;
+                        }
+                    },
+                    _ => {},
+                }
+            }
+
+            cursor = obj_end.unwrap_or(text.len());
+            return Some(obj_start..cursor);
+        }
+    })
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -540,13 +560,13 @@ fn try_parse_tool_json(json_str: &str) -> Option<ToolCall> {
     {
         return None;
     }
-    let parsed = decoded.arguments;
+    let mut parsed = decoded.arguments;
 
     let tool_name = parsed["tool"].as_str()?.to_string();
     let arguments = parsed
-        .get("arguments")
-        .cloned()
-        .unwrap_or(serde_json::json!({}));
+        .get_mut("arguments")
+        .map(serde_json::Value::take)
+        .unwrap_or_else(|| serde_json::json!({}));
 
     Some(ToolCall {
         id: new_synthetic_tool_call_id("text"),

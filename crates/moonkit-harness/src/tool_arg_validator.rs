@@ -296,12 +296,12 @@ pub fn coerce_scalar_args(schema: &Value, args: &mut Value) {
         return;
     };
 
-    // Snapshot which fields to rewrite first: `props` borrows `schema`, but the
-    // rewrite needs a mutable borrow of `args_obj`, so the two cannot overlap.
-    let mut rewrites: Vec<(String, Value)> = Vec::new();
     for (field, prop_schema) in props {
-        let Some(Value::String(raw)) = args_obj.get(field) else {
-            continue; // only string inputs are candidates for coercion
+        let Some(value) = args_obj.get_mut(field) else {
+            continue;
+        };
+        let Some(raw) = value.as_str() else {
+            continue;
         };
         let Some(expected) = prop_schema.as_object().and_then(|obj| obj.get("type")) else {
             continue; // no declared type → nothing to coerce toward
@@ -313,12 +313,8 @@ pub fn coerce_scalar_args(schema: &Value, args: &mut Value) {
             continue;
         }
         if let Some(coerced) = coerce_string_scalar(raw, &allowed) {
-            rewrites.push((field.clone(), coerced));
+            *value = coerced;
         }
-    }
-
-    for (field, coerced) in rewrites {
-        args_obj.insert(field, coerced);
     }
 }
 

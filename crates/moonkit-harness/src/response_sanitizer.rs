@@ -76,23 +76,11 @@ fn strip_xml_tag(text: &str, tag: &str) -> String {
     let mut result = String::with_capacity(text.len());
     let mut rest = text;
 
-    let open_exact = format!("<{tag}>");
-    let open_with_space = format!("<{tag} ");
+    let open = format!("<{tag}");
     let close = format!("</{tag}>");
 
     loop {
-        // Find the earliest opening tag variant.
-        let exact_pos = rest.find(&open_exact);
-        let space_pos = rest.find(&open_with_space);
-
-        let start = match (exact_pos, space_pos) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        };
-
-        let Some(start) = start else {
+        let Some(start) = opening_tag(rest, &open) else {
             result.push_str(rest);
             break;
         };
@@ -120,6 +108,13 @@ fn strip_xml_tag(text: &str, tag: &str) -> String {
         }
     }
     result
+}
+
+fn opening_tag(text: &str, prefix: &str) -> Option<usize> {
+    text.match_indices(prefix).find_map(|(i, _)| {
+        let next = text.as_bytes().get(i + prefix.len())?;
+        (*next == b'>' || next.is_ascii_whitespace()).then_some(i)
+    })
 }
 
 /// Strip `<|tag|>...<|/tag|>` pairs (pipe-delimited variant).
@@ -167,7 +162,7 @@ fn strip_standalone_pipe_tokens(text: &str) -> String {
 /// ends, we only strip from the trailing position — mid-text occurrences
 /// (e.g. a model explaining tokenizers) are preserved.
 fn strip_trailing_stop_tokens(text: &str) -> String {
-    let mut result = text.to_string();
+    let mut result = text;
     loop {
         let trimmed = result.trim_end();
         if let Some(start) = trimmed.rfind("<|") {
@@ -184,14 +179,14 @@ fn strip_trailing_stop_tokens(text: &str) -> String {
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
                 {
-                    result = trimmed[..start].to_string();
+                    result = &trimmed[..start];
                     continue; // Check for stacked trailing tokens.
                 }
             }
         }
         break;
     }
-    result
+    result.to_owned()
 }
 
 /// Strip reasoning pattern blocks: `<Thinking>...</Thinking>` and similar
@@ -215,47 +210,29 @@ pub fn recover_tool_calls_from_content(text: &str) -> (String, Vec<ToolCall>) {
     let mut tool_calls = Vec::new();
 
     for tag in TOOL_CALL_TAGS {
-        let open_exact = format!("<{tag}>");
-        let open_with_space = format!("<{tag} ");
+        let open = format!("<{tag}");
         let close = format!("</{tag}>");
-
-        loop {
-            let exact_pos = cleaned.find(&open_exact);
-            let space_pos = cleaned.find(&open_with_space);
-
-            let start = match (exact_pos, space_pos) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b),
-                (None, None) => None,
-            };
-
-            let Some(start) = start else {
+        let mut rest = cleaned.as_str();
+        let mut kept = String::new();
+        while let Some(start) = opening_tag(rest, &open) {
+            let Some((_, content)) = rest[start..].split_once('>') else {
                 break;
             };
-
-            let after_open = &cleaned[start..];
-            let Some(gt_pos) = after_open.find('>') else {
+            let Some((body, after)) = content.split_once(&close) else {
                 break;
             };
-
-            let content_start = start + gt_pos + 1;
-            let after_content = &cleaned[content_start..];
-
-            let Some(close_pos) = after_content.find(&close) else {
-                break;
-            };
-
-            let xml_content = &cleaned[content_start..content_start + close_pos].trim();
-
-            // Try to parse the content as JSON to extract tool call info.
-            if let Some(tc) = parse_tool_call_json(xml_content) {
-                tool_calls.push(tc);
+            kept.push_str(&rest[..start]);
+            if let Some(call) = parse_tool_call_json(body.trim()) {
+                tool_calls.push(call);
+                if tool_calls.len() > crate::streaming::MAX_TOOL_CALLS {
+                    return (String::new(), tool_calls);
+                }
             }
-
-            // Remove the entire block from cleaned text.
-            let end = content_start + close_pos + close.len();
-            cleaned = format!("{}{}", &cleaned[..start], &cleaned[end..]);
+            rest = after;
+        }
+        if rest.len() != cleaned.len() {
+            kept.push_str(rest);
+            cleaned = kept;
         }
     }
 

@@ -79,9 +79,9 @@ pub fn spawn_agent_schema() -> Value {
 struct Request<'a> {
     task: &'a str,
     context: &'a str,
-    allow: Vec<String>,
+    allow: Option<Vec<String>>,
     deny: Vec<String>,
-    active: Vec<String>,
+    active: Option<Vec<String>>,
     choice: Option<ToolChoice>,
     delegate_only: bool,
 }
@@ -95,30 +95,28 @@ impl<'a> Request<'a> {
             return None;
         }
         let task = value["task"].as_str()?;
-        let context = args.get("context").map_or(Some(""), Value::as_str)?;
+        let optional = |key: &str| args.get(key).filter(|v| !v.is_null());
+        let context = optional("context").map_or(Some(""), Value::as_str)?;
         if task.trim().is_empty() || task.len() > 8192 || context.len() > 32768 {
             return None;
         }
-        let names = |key| -> Option<Vec<String>> {
-            let Some(raw) = args.get(key) else {
-                return Some(Vec::new());
-            };
-            serde_json::from_value(raw.clone()).ok()
+        let names = |key| {
+            optional(key)
+                .map(|raw| serde_json::from_value::<Vec<String>>(raw.clone()))
+                .transpose()
+                .ok()
         };
         Some(Self {
             task,
             context,
             allow: names("allow_tools")?,
-            deny: names("deny_tools")?,
+            deny: names("deny_tools")?.unwrap_or_default(),
             active: names("active_tools")?,
-            choice: args
-                .get("tool_choice")
+            choice: optional("tool_choice")
                 .map(|v| serde_json::from_value(v.clone()))
                 .transpose()
                 .ok()?,
-            delegate_only: args
-                .get("delegate_only")
-                .map_or(Some(false), Value::as_bool)?,
+            delegate_only: optional("delegate_only").map_or(Some(false), Value::as_bool)?,
         })
     }
 
@@ -126,8 +124,8 @@ impl<'a> Request<'a> {
         let listed = |list: &[String]| list.iter().any(|item| item == name);
         if !listed(&config.allowed_tools)
             || listed(&self.deny)
-            || (!self.allow.is_empty() && !listed(&self.allow))
-            || (!self.active.is_empty() && !listed(&self.active))
+            || self.allow.as_deref().is_some_and(|list| !listed(list))
+            || self.active.as_deref().is_some_and(|list| !listed(list))
         {
             return false;
         }

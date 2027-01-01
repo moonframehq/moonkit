@@ -89,6 +89,10 @@ impl Origins {
         }
     }
 
+    pub fn owns_suffix(&self, start: usize, slot: usize) -> bool {
+        self.current() == slot && self.switches.last().is_none_or(|&(at, _)| at <= start)
+    }
+
     pub fn view<'a>(&self, messages: &'a [ChatMessage], slot: usize) -> Cow<'a, [ChatMessage]> {
         if self.switches.is_empty() && slot == 0 {
             return Cow::Borrowed(messages);

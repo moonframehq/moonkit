@@ -213,6 +213,8 @@ async fn neither_model_overrides_nor_hidden_tools_can_expand_the_scope() {
         assert!(host.outcomes().is_empty());
     }
     for args in [
+        json!({"task":"x","allow_tools":[]}),
+        json!({"task":"x","active_tools":[]}),
         json!({"task":"x","active_tools":["write"]}),
         json!({"task":"x","deny_tools":["double"]}),
         json!({"task":"x","allow_tools":["write"]}),
@@ -530,5 +532,21 @@ async fn child_inherits_only_activated_tools_and_cannot_search_the_parent_catalo
         assert_eq!(schemas.iter().map(|s| &s["name"]).collect::<Vec<_>>(), [
             "double"
         ]);
+    }
+}
+
+#[tokio::test]
+async fn strict_null_child_options_have_the_same_scope_as_omitted_options() {
+    for args in [
+        json!({"task":"x"}),
+        json!({"task":"x","context":null,"active_tools":null,"allow_tools":null,"deny_tools":null,"tool_choice":null,"delegate_only":null}),
+    ] {
+        let script = Script::new("active", [spawn("call", args), answer(), answer()]);
+        let host = Family::default();
+        run(parent(&script), &host).await.unwrap();
+        assert_eq!(host.outcomes(), [(1, SubAgentOutcome::Completed)]);
+        let requests = script.requests.lock().unwrap();
+        assert_eq!(requests[1].1.len(), 1);
+        assert_eq!(requests[1].1[0]["name"], "double");
     }
 }

@@ -571,3 +571,14 @@ fn looks_like_failed_zhipu_valid_block_not_flagged() {
     let valid = r#"<tool_call>exec<arg_key>command</arg_key><arg_value>ls</arg_value></tool_call>"#;
     assert!(!looks_like_failed_tool_call(&Some(valid.into())));
 }
+
+#[test]
+fn malformed_candidates_are_scanned_once_and_call_overflow_is_bounded() {
+    let unfinished = format!("{{{}", r#""tool":1,"#.repeat(16_384));
+    let mut candidates = bare_candidates(&unfinished);
+    assert_eq!(candidates.next(), Some(0..unfinished.len()));
+    assert_eq!(candidates.next(), None);
+    let many = r#"{"tool":"double","arguments":{"value":1}}"#.repeat(4096);
+    let (calls, _) = parse_tool_calls_from_text(&many);
+    assert_eq!(calls.len(), MAX_TOOL_CALLS + 1);
+}

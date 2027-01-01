@@ -255,3 +255,13 @@ fn clean_response_strips_eom_from_jamba() {
         "Why don't scientists trust atoms?\nBecause they make up everything!"
     );
 }
+
+#[test]
+fn recovery_preserves_interstitial_text_and_stops_on_overflow() {
+    let block = r#"<function_call>{"name":"exec","arguments":{}}</function_call>"#;
+    let (text, calls) = recover_tool_calls_from_content(&format!("one{block}two{block}three"));
+    assert_eq!(text, "onetwothree");
+    assert_eq!(calls.len(), 2);
+    let (_, calls) = recover_tool_calls_from_content(&block.repeat(4096));
+    assert_eq!(calls.len(), crate::streaming::MAX_TOOL_CALLS + 1);
+}

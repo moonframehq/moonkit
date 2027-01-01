@@ -879,3 +879,37 @@ mod backpressure;
 
 #[path = "turn/lazy.rs"]
 mod lazy;
+
+#[tokio::test]
+async fn reasoning_with_attributes_is_private_at_every_stream_boundary() {
+    for whitespace in [" ", "\n", "\t", "\r\n"] {
+        let text = format!("<analysis{whitespace}id=\"x\">private</analysis>visible");
+        for split in 0..=text.len() {
+            let (first, last) = text.split_at(split);
+            let script = Script::new("a", [vec![
+                E::Delta(first.into()),
+                E::Delta(last.into()),
+                done(),
+            ]]);
+            let host = Recorder::default();
+            let result = run(turn(&script), &host).await.unwrap();
+            assert_eq!(result.text, "visible", "{split} {text:?}");
+            let events = host.events.lock().unwrap();
+            let mut visible = String::new();
+            let mut reasoning = String::new();
+            for event in events.iter() {
+                if let RunnerEvent::TextDelta(s) = event {
+                    visible.push_str(s);
+                }
+                if let RunnerEvent::ThinkingText(s) = event {
+                    reasoning.push_str(s);
+                }
+            }
+            assert_eq!(
+                (visible.as_str(), reasoning.as_str()),
+                ("visible", "private"),
+                "{split} {text:?}"
+            );
+        }
+    }
+}

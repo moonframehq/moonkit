@@ -115,7 +115,7 @@ impl<const STREAM: bool> Deltas<STREAM> {
             .trim_start_matches('|')
             .trim_end_matches('|');
         let name = name
-            .split_once(' ')
+            .split_once(|c: char| c.is_ascii_whitespace())
             .map_or(name, |(name, _)| name)
             .to_ascii_lowercase();
         STANDALONE_PIPE_TOKENS.iter().any(|t| t.starts_with(prefix))
