@@ -129,7 +129,7 @@ impl Jobs {
             .entries
             .iter()
             .find(|j| j.id == card)
-            .and_then(|j| j.stop.as_ref())
+            .and_then(Entry::stop)
         {
             stop.cancel();
         }
@@ -172,9 +172,13 @@ impl Jobs {
         };
         let mut response = entry.metadata();
         match call.name.as_str() {
-            RESULT if entry.status == Status::Completed => response["text"] = json!(entry.result),
+            RESULT => {
+                if let Some((text, _)) = entry.completed() {
+                    response["text"] = json!(text);
+                }
+            },
             CANCEL => {
-                if let Some(stop) = &entry.stop {
+                if let Some(stop) = entry.stop() {
                     stop.cancel();
                     response["status"] = "cancelling".into();
                 }
@@ -199,61 +203,49 @@ impl Jobs {
         }
         let record = Entry::new(id.clone(), target.choice.clone(), stop.clone());
         let receipt = record.metadata();
-        if let Err(reason) = store.insert(record) {
-            let _ = tx.send(ToolOutcome::Failure(reason.to_string()));
-            return;
-        }
         // No paid dispatch until a crash-safe running record exists.
-        if store.save().await.is_err() {
-            store.entries.pop();
-            let _ = tx.send(ToolOutcome::Failure(STORAGE.into()));
+        if let Err(reason) = store.start(record).await {
+            let _ = tx.send(ToolOutcome::Failure(reason.to_string()));
             return;
         }
         drop(store);
         let mut running = Report::stoppable(ActivityKind::Subagent);
         running.label = Some(format!("Background · {task}"));
         running.detail = Some(format!("Running · {}", target.provider.id()));
-        let mut outcome = if tx.is_closed()
+        let outcome = if tx.is_closed()
             || !self.report(&id, running)
             || tx.send(ToolOutcome::Success(receipt)).is_err()
         {
-            run::Outcome {
-                status: Status::Cancelled,
-                text: None,
-                tokens: None,
-            }
+            run::Outcome::Cancelled
         } else {
             tokio::spawn(run::run(target, task, stop, revision))
                 .await
-                .unwrap_or(run::Outcome {
-                    status: Status::Failed,
-                    text: None,
-                    tokens: None,
-                })
+                .unwrap_or(run::Outcome::Failed)
         };
         let mut store = self.store.lock().await;
         let Some(entry) = store.entries.iter_mut().find(|e| e.id == id) else {
             return;
         };
-        entry.close(outcome.status);
-        entry.result = outcome.text.take();
-        entry.tokens = outcome.tokens;
-        let saved = store.save().await.is_ok();
-        if !saved && let Some(job) = store.entries.iter_mut().find(|e| e.id == id) {
-            job.result = None;
-            job.close(Status::Failed);
-        }
-        let (state, detail) = match outcome.status {
-            _ if !saved => (ActivityState::Failed, STORAGE.to_owned()),
-            Status::Completed => (ActivityState::Finished, match outcome.tokens {
+        let (state, detail) = match &outcome {
+            run::Outcome::Completed { tokens, .. } => (ActivityState::Finished, match tokens {
                 Some(tokens) => format!("Completed · {tokens} tokens · use spawn_result"),
                 None => "Completed · use spawn_result".into(),
             }),
-            Status::Cancelled => (ActivityState::Killed, "Stopped".into()),
-            Status::TimedOut => (ActivityState::Failed, "Timed out".into()),
-            Status::TooLarge => (ActivityState::Failed, "Output limit exceeded".into()),
-            Status::Running | Status::Failed | Status::Interrupted => {
+            run::Outcome::Cancelled => (ActivityState::Killed, "Stopped".into()),
+            run::Outcome::TimedOut => (ActivityState::Failed, "Timed out".into()),
+            run::Outcome::TooLarge => (ActivityState::Failed, "Output limit exceeded".into()),
+            run::Outcome::Failed | run::Outcome::Interrupted => {
                 (ActivityState::Failed, "Background task failed".into())
+            },
+        };
+        entry.close(outcome);
+        let (state, detail) = match store.save().await {
+            Ok(()) => (state, detail),
+            Err(_) => {
+                if let Some(job) = store.entries.iter_mut().find(|e| e.id == id) {
+                    job.close(run::Outcome::Failed);
+                }
+                (ActivityState::Failed, STORAGE.to_owned())
             },
         };
         let mut report = Report::new(ActivityKind::Subagent, state);

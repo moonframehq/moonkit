@@ -71,10 +71,26 @@ impl Host for Unattended {
     }
 }
 
-pub(super) struct Outcome {
-    pub status: Status,
-    pub text: Option<String>,
-    pub tokens: Option<u64>,
+pub(super) enum Outcome {
+    Completed { text: String, tokens: Option<u64> },
+    Cancelled,
+    Failed,
+    Interrupted,
+    TimedOut,
+    TooLarge,
+}
+
+impl Outcome {
+    pub(super) fn status(&self) -> Status {
+        match self {
+            Self::Completed { .. } => Status::Completed,
+            Self::Cancelled => Status::Cancelled,
+            Self::Failed => Status::Failed,
+            Self::Interrupted => Status::Interrupted,
+            Self::TimedOut => Status::TimedOut,
+            Self::TooLarge => Status::TooLarge,
+        }
+    }
 }
 
 pub(super) async fn run(
@@ -102,23 +118,15 @@ pub(super) async fn run(
     turn.limits.max_rate_limit_retries = 0;
     turn.limits.timeout = Some(TIMEOUT);
     let result = moonkit_harness::run(turn, &host).await;
-    let status = match result {
-        _ if host.bytes.load(Ordering::Relaxed) > LIMIT => Status::TooLarge,
-        Err(Error::Cancelled) => Status::Cancelled,
-        Err(Error::Timeout) => Status::TimedOut,
-        Err(_) => Status::Failed,
-        Ok(answer) if answer.text.len() > LIMIT => Status::TooLarge,
-        Ok(answer) => {
-            return Outcome {
-                status: Status::Completed,
-                text: Some(answer.text),
-                tokens: super::super::host::total_tokens(&answer.usage),
-            };
+    match result {
+        _ if host.bytes.load(Ordering::Relaxed) > LIMIT => Outcome::TooLarge,
+        Err(Error::Cancelled) => Outcome::Cancelled,
+        Err(Error::Timeout) => Outcome::TimedOut,
+        Err(_) => Outcome::Failed,
+        Ok(answer) if answer.text.len() > LIMIT => Outcome::TooLarge,
+        Ok(answer) => Outcome::Completed {
+            text: answer.text,
+            tokens: super::super::host::total_tokens(&answer.usage),
         },
-    };
-    Outcome {
-        status,
-        text: None,
-        tokens: None,
     }
 }
