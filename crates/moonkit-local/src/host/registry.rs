@@ -87,7 +87,7 @@ impl LocalHost {
         let Some(resident) = models.get(entry.id()) else {
             return Ok(None);
         };
-        if &resident.entry != entry && resident.model.is_loaded() {
+        if !resident.entry.same_load_config(entry) && resident.model.is_loaded() {
             return Err(setup(Error::Busy));
         }
         Ok(resident.model.reserve())
@@ -124,7 +124,7 @@ impl LocalHost {
 #[async_trait::async_trait]
 impl LocalModelHost for LocalHost {
     async fn hardware(&self) -> Result<Hardware> {
-        super::detect_hardware().await.map_err(setup)
+        crate::host::detect_hardware().await.map_err(setup)
     }
 
     async fn state(&self, id: &str) -> Result<ModelState> {
@@ -148,7 +148,7 @@ impl LocalModelHost for LocalHost {
         if let Some(resident) = self.models().get(entry.id())
             && resident.model.is_loaded()
         {
-            if &resident.entry != entry || resident.path != path {
+            if !resident.entry.same_load_config(entry) || resident.path != path {
                 return Err(setup(Error::Busy));
             }
             return Ok(());

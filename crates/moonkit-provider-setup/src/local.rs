@@ -245,6 +245,15 @@ impl Source {
 }
 
 impl LocalModelEntry {
+    /// Whether both registrations can share loaded weights. Idle eviction
+    /// policy belongs to the lifecycle manager and can change during a lease.
+    #[must_use]
+    pub fn same_load_config(&self, other: &Self) -> bool {
+        self.model_id == other.model_id
+            && self.source == other.source
+            && self.gpu_layers == other.gpu_layers
+    }
+
     /// Resolve one of the provider registry's GGUF or MLX definitions.
     pub fn registered(id: &str, backend: Backend) -> Result<Self> {
         let entry = Self {

@@ -319,7 +319,18 @@ async fn concurrent_checkouts_pin_one_worker_and_only_final_release_arms_idle() 
     a.unwrap();
     b.unwrap();
     let first = host.checkout(&entry).unwrap().unwrap();
-    let second = host.checkout(&entry).unwrap().unwrap();
+    let mut manager = moonkit_provider_setup::local::ModelLifecycleManager::new(
+        host.clone(),
+        moonkit_provider_setup::local::LocalLlmConfig {
+            models: vec![entry.clone()],
+        },
+        None,
+    )
+    .unwrap();
+    manager.set_timeout(id, Some(30)).unwrap();
+    let updated = &manager.config().models[0];
+    host.load(updated, &path, &cancel).await.unwrap();
+    let second = host.checkout(updated).unwrap().unwrap();
     let stale = host.provider(id).unwrap();
     assert!(matches!(
         host.state(id).await.unwrap(),
