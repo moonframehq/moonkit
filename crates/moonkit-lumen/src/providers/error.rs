@@ -30,6 +30,7 @@ pub(crate) enum Error {
     #[cfg(all(unix, feature = "local"))]
     #[error("{0}")]
     Local(#[from] crate::local_models::Error),
+    #[cfg(all(unix, feature = "local"))]
     #[error("Confirm this local model action before continuing.")]
     LocalConsent,
     #[error("This model is unavailable. Choose an enabled model in Settings.")]
@@ -85,6 +86,7 @@ impl Error {
             )) => "cancelled",
             #[cfg(all(unix, feature = "local"))]
             Self::Local(_) => "local",
+            #[cfg(all(unix, feature = "local"))]
             Self::LocalConsent => "consent",
             Self::Missing => "missing",
             Self::Protocol => "protocol",

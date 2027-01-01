@@ -1,6 +1,6 @@
 use {
     super::*,
-    crate::protocol::{MAX_FALLBACKS, Tuning},
+    crate::protocol::{MAX_FALLBACKS, ModelStatus, ProviderStreamTransport, Tuning, WireApi},
 };
 
 async fn save(host: &Host, revision: u64, url: &str) -> Result<Snapshot> {
@@ -113,9 +113,13 @@ async fn reject_unavailable_or_ambiguous_targets_before_resolution() -> anyhow::
     let a = &models[0].choice;
     let b = &models[1].choice;
     let routed = send(&store, tune(saved.revision, a, &[b])).await?;
-    for status in ["unsupported", "unavailable", "limited", "unknown"] {
+    for status in [
+        ModelStatus::Unsupported,
+        ModelStatus::Unavailable,
+        ModelStatus::Limited,
+    ] {
         let mut state = store.load()?;
-        state.accounts[0].provider.models[1].status = status.into();
+        state.accounts[0].provider.models[1].status = status;
         assert!(matches!(state.validate_routes(), Err(Error::Route)));
         state.clear_stale_routes()?;
         assert!(
@@ -213,9 +217,12 @@ async fn replacing_a_grant_revokes_incoming_and_outgoing_routes_even_at_the_same
 
 #[test]
 fn socket_transports_require_a_compatible_responses_route() {
-    for transport in ["auto", "websocket"] {
+    for transport in [
+        ProviderStreamTransport::Auto,
+        ProviderStreamTransport::Websocket,
+    ] {
         let mut options = Tuning {
-            stream_transport: Some(transport.into()),
+            stream_transport: Some(transport),
             ..Tuning::default()
         };
         for kind in [
@@ -227,19 +234,17 @@ fn socket_transports_require_a_compatible_responses_route() {
         ] {
             assert!(tuning::validate(kind, &options).is_err());
         }
-        options.wire_api = Some("chat-completions".into());
+        options.wire_api = Some(WireApi::ChatCompletions);
         assert!(tuning::validate("custom", &options).is_err());
-        options.wire_api = Some("responses".into());
+        options.wire_api = Some(WireApi::Responses);
         assert!(tuning::validate("custom", &options).is_ok());
         assert!(tuning::validate("openai-codex", &options).is_err());
     }
-    let mut options = Tuning {
-        stream_transport: Some("sse".into()),
+    let options = Tuning {
+        stream_transport: Some(ProviderStreamTransport::Sse),
         ..Tuning::default()
     };
     assert!(tuning::validate("openai-codex", &options).is_ok());
-    options.stream_transport = Some("ws".into());
-    assert!(tuning::validate("custom", &options).is_err());
 }
 
 #[tokio::test]
@@ -273,13 +278,17 @@ async fn resolved_transport_uses_upgrade_and_only_auto_retries_setup_on_sse() ->
     });
     let mut state = save(&store, 0, &url).await?;
     let choice = state.default_choice.clone().ok_or(Error::Missing)?;
-    for transport in ["websocket", "auto", "sse"] {
+    for transport in [
+        ProviderStreamTransport::Websocket,
+        ProviderStreamTransport::Auto,
+        ProviderStreamTransport::Sse,
+    ] {
         state = send(&store, Operation::Tune {
             revision: state.revision,
             choice: choice.clone(),
             tuning: Tuning {
-                stream_transport: Some(transport.into()),
-                wire_api: Some("responses".into()),
+                stream_transport: Some(transport),
+                wire_api: Some(WireApi::Responses),
                 ..Tuning::default()
             },
         })

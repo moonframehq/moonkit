@@ -24,9 +24,7 @@ impl Choices {
         };
         let allowed = |choice: &Option<String>| {
             let (dest, m) = find(snapshot, choice.as_deref()?)?;
-            if !matches!(m.status.as_str(), "supported" | "untested")
-                || (primary.kind == "local-llm" && dest.kind != "local-llm")
-            {
+            if !m.status.routable() || (primary.kind == "local-llm" && dest.kind != "local-llm") {
                 return None;
             }
             Some(dest)
@@ -40,7 +38,7 @@ impl Choices {
 }
 
 fn blocked() -> Error {
-    Error::Blocked(BLOCKED.into())
+    Block::Auxiliary.into()
 }
 
 impl Host<'_> {
@@ -92,7 +90,10 @@ impl Host<'_> {
             .ok_or_else(blocked)?;
         let question = "Summarize older conversation text and tool inputs and results to free context? The active chat model will receive the summary.";
         let model = self.auxiliary(target, question).await?;
-        *self.summarizing.lock().map_err(|_| blocked())? =
+        *self
+            .summarizing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(ProviderIdentity::new(model.name(), model.id()));
         Ok(Some(model))
     }
@@ -105,7 +106,12 @@ impl Host<'_> {
         messages: &mut [ChatMessage],
         tools: &[serde_json::Value],
     ) -> Result<(), Error> {
-        let Some(expected) = self.summarizing.lock().map_err(|_| blocked())?.take() else {
+        let Some(expected) = self
+            .summarizing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        else {
             return Ok(());
         };
         if *id != expected || !tools.is_empty() {
@@ -214,43 +220,4 @@ pub(super) async fn title(host: &Host<'_>, answer: &str, usage: &mut Usage) -> O
 }
 
 #[cfg(test)]
-mod tests {
-    use {
-        super::*,
-        crate::protocol::{Auxiliary, Provider},
-    };
-
-    #[test]
-    fn local_chats_reject_network_auxiliary_preferences_for_every_scope() -> anyhow::Result<()> {
-        let account = |kind: &str| Provider {
-            kind: kind.into(),
-            ready: true,
-            enabled: true,
-            models: vec![Model {
-                enabled: true,
-                choice: kind.into(),
-                status: "untested".into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let snapshot = Snapshot {
-            providers: vec![account("local-llm"), account("custom")],
-            auxiliary: Some(Auxiliary {
-                compaction: Some("custom".into()),
-                titles: Some("custom".into()),
-                vision: Some("custom".into()),
-            }),
-            ..Default::default()
-        };
-        for (kind, enabled) in [("local-llm", false), ("custom", true)] {
-            let (source, _) =
-                find(&snapshot, kind).ok_or_else(|| anyhow::anyhow!("Missing fixture model"))?;
-            let choices = Choices::from_snapshot(&snapshot, &source);
-            assert_eq!(choices.summary.is_some(), enabled);
-            assert_eq!(choices.titles.is_some(), enabled);
-            assert_eq!(choices.vision.is_some(), enabled);
-        }
-        Ok(())
-    }
-}
+mod tests;

@@ -1,6 +1,6 @@
 //! Private evidence for the existing Model.status and Model.reason fields.
 //! Only an acknowledged probe result can establish or disprove access.
-use std::collections::HashMap;
+use {crate::protocol::ModelStatus, std::collections::HashMap};
 
 use {
     moonkit_provider_setup::{ProbeOutcome, ProbeStatus},
@@ -72,7 +72,7 @@ impl Settings {
                 .provider
                 .models
                 .iter()
-                .filter(|m| m.status == "limited")
+                .filter(|m| m.status == ModelStatus::Limited)
                 .peekable();
             if limited.peek().is_none() {
                 continue;
@@ -103,13 +103,13 @@ impl Settings {
             let Some(evidence) = previous.remove(&model.choice) else {
                 continue;
             };
-            match (&evidence, model.status.as_str()) {
-                (Evidence::LimitedUntil(deadline), "limited") if *deadline <= now => {
-                    model.status = "untested".into();
+            match (&evidence, model.status) {
+                (Evidence::LimitedUntil(deadline), ModelStatus::Limited) if *deadline <= now => {
+                    model.status = ModelStatus::Untested;
                     model.reason = None;
                 },
-                (Evidence::LimitedUntil(_), "limited")
-                | (Evidence::UnsupportedSince(_), "unsupported") => {
+                (Evidence::LimitedUntil(_), ModelStatus::Limited)
+                | (Evidence::UnsupportedSince(_), ModelStatus::Unsupported) => {
                     self.availability
                         .evidence
                         .insert(model.choice.clone(), evidence);
@@ -145,11 +145,11 @@ impl Settings {
                 return Err(Error::Stale);
             }
             let model = models.remove(&outcome.model).ok_or(Error::Stale)?;
-            let prior_denial = model.status == "unsupported";
+            let prior_denial = model.status == ModelStatus::Unsupported;
             let evidence = &mut self.availability.evidence;
             match outcome.status {
                 ProbeStatus::Supported => {
-                    model.status = "supported".into();
+                    model.status = ModelStatus::Supported;
                     model.reason = None;
                     evidence.remove(&model.choice);
                 },
@@ -158,18 +158,18 @@ impl Settings {
                     if !prior_denial || model.reason.as_ref() != Some(&detail) {
                         evidence.insert(model.choice.clone(), Evidence::UnsupportedSince(now));
                     }
-                    model.status = "unsupported".into();
+                    model.status = ModelStatus::Unsupported;
                     model.reason = Some(detail);
                 },
                 ProbeStatus::Unavailable { reason } => {
                     if !prior_denial {
-                        model.status = "unavailable".into();
+                        model.status = ModelStatus::Unavailable;
                         model.reason = Some(reason.to_string());
                     }
                 },
                 ProbeStatus::Limited => {
                     if !prior_denial {
-                        model.status = "limited".into();
+                        model.status = ModelStatus::Limited;
                         model.reason =
                             Some("Provider rate limit reached. Retry after the cooldown.".into());
                         evidence.insert(

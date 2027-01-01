@@ -1,7 +1,7 @@
 //! An auxiliary task only follows the exact grant reviewed in its profile.
 //! Do not infer another destination from the main model or its fallbacks.
 use {
-    crate::protocol::Auxiliary,
+    crate::protocol::{Auxiliary, AuxiliaryRole as Role},
     serde::{Deserialize, Serialize},
     uuid::Uuid,
 };
@@ -10,25 +10,6 @@ use super::{
     error::{Error, Result},
     settings::Settings,
 };
-
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Role {
-    Compaction,
-    Titles,
-    Vision,
-}
-
-impl Role {
-    fn parse(value: &str) -> Result<Self> {
-        match value {
-            "compaction" => Ok(Self::Compaction),
-            "titles" => Ok(Self::Titles),
-            "vision" => Ok(Self::Vision),
-            _ => Err(Error::Auxiliary),
-        }
-    }
-}
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Pin {
@@ -59,7 +40,7 @@ impl Settings {
             || !provider.ready
             || !provider.enabled
             || !model.enabled
-            || !matches!(model.status.as_str(), "untested" | "supported")
+            || !model.status.routable()
             || (account.local.is_some() && !super::local::AVAILABLE)
         {
             return Err(Error::Auxiliary);
@@ -79,11 +60,10 @@ impl Settings {
     pub(super) fn set_auxiliary(
         &mut self,
         profile: &str,
-        role: &str,
+        role: Role,
         choice: Option<String>,
         consent: bool,
     ) -> Result<()> {
-        let role = Role::parse(role)?;
         if choice.is_some() && !consent {
             return Err(Error::Auxiliary);
         }

@@ -79,3 +79,6 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
 pub(crate) fn required() -> io::Result<&'static dyn Platform> {
     get().ok_or_else(|| io::Error::other("Lumen host is not installed"))
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

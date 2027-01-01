@@ -38,7 +38,7 @@ impl<'a> Destinations<'a> {
                     && p.enabled
                     && p.ready
                     && m.enabled
-                    && matches!(m.status.as_str(), "untested" | "supported")
+                    && m.status.routable()
                 {
                     eligible.insert(m.choice.as_str());
                 }

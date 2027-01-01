@@ -22,7 +22,6 @@ worker = [
     "dep:ignore",
     "dep:libc",
     "dep:moonkit-harness",
-    "dep:moonkit-llm",
     "dep:moonkit-provider-setup",
     "dep:moonkit-providers",
     "dep:regex",
@@ -48,7 +47,7 @@ cap-std = { optional = true, workspace = true }
 globset = { optional = true, workspace = true }
 ignore = { optional = true, workspace = true }
 moonkit-harness = { optional = true, workspace = true }
-moonkit-llm = { optional = true, workspace = true }
+moonkit-llm.workspace = true
 moonkit-provider-setup = { features = ["network"], optional = true, workspace = true }
 moonkit-providers = { features = ["http", "websocket"], optional = true, workspace = true }
 regex = { optional = true, workspace = true }

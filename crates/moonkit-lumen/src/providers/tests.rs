@@ -8,7 +8,7 @@ mod worker;
 use {
     super::*,
     crate::{
-        protocol::{Draft, Provider},
+        protocol::{Draft, ModelStatus, Provider},
         providers::credentials::Store,
     },
     std::cell::RefCell,
@@ -161,7 +161,7 @@ async fn preview_does_not_commit_and_real_detection_requires_consent() -> anyhow
     })
     .await?;
     let p = &saved.providers[0];
-    assert_eq!(p.models[0].status, "untested");
+    assert_eq!(p.models[0].status, ModelStatus::Untested);
     let op = |billable| Operation::Detect {
         revision: saved.revision,
         id: p.id.clone(),
@@ -190,7 +190,7 @@ async fn preview_does_not_commit_and_real_detection_requires_consent() -> anyhow
             .iter()
             .any(|e| matches!(e,Event::Progress{message} if message.contains("1 of 1")))
     );
-    assert_eq!(probed.providers[0].models[0].status, "supported");
+    assert_eq!(probed.providers[0].models[0].status, ModelStatus::Supported);
     let limited = send(&host, Operation::Detect {
         revision: probed.revision,
         id: p.id.clone(),
@@ -198,8 +198,8 @@ async fn preview_does_not_commit_and_real_detection_requires_consent() -> anyhow
         model: Some("first".into()),
     })
     .await?;
-    assert_eq!(limited.providers[0].models[0].status, "limited");
-    assert_eq!(limited.providers[0].models[1].status, "untested");
+    assert_eq!(limited.providers[0].models[0].status, ModelStatus::Limited);
+    assert_eq!(limited.providers[0].models[1].status, ModelStatus::Untested);
     server.await??;
     let restarted = host.clone();
     let result = send(&restarted, Operation::Detect {
@@ -329,13 +329,13 @@ async fn choices_never_follow_a_changed_endpoint_or_default() -> anyhow::Result<
         choice: other.clone(),
         enabled: true,
         favorite: true,
-        reasoning: Some("high".into()),
+        reasoning: Some(moonkit_llm::ReasoningEffort::High),
     })
     .await?;
     let resolved = resolve_on(host.clone(), None).await?;
     assert_eq!(resolved.choice, other);
     assert_eq!(resolved.model, "first");
-    assert_eq!(resolved.reasoning.as_deref(), Some("high"));
+    assert_eq!(resolved.reasoning, Some(moonkit_llm::ReasoningEffort::High));
     assert_eq!(resolve_on(host.clone(), Some(&old)).await?.choice, old);
     let mut update = draft(&b);
     update.id = Some(one.providers[0].id.clone());
@@ -439,10 +439,10 @@ async fn manual_models_and_tuning_survive_restart() -> anyhow::Result<()> {
         choice: choice.clone(),
         tuning: Tuning {
             context_window: Some(window),
-            tool_mode: Some("off".into()),
+            tool_mode: Some(moonkit_llm::ToolMode::Off),
             strict_tools: Some(false),
-            cache_retention: Some("short".into()),
-            wire_api: Some("responses".into()),
+            cache_retention: Some(moonkit_llm::CacheRetention::Short),
+            wire_api: Some(moonkit_llm::WireApi::Responses),
             ..Tuning::default()
         },
     };

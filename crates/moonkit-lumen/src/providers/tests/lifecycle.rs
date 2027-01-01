@@ -1,4 +1,4 @@
-use {super::*, secrecy::ExposeSecret, tokio::time::timeout};
+use {super::*, crate::protocol::ModelStatus, secrecy::ExposeSecret, tokio::time::timeout};
 
 async fn account(host: &Host, url: &str) -> Result<(u64, String)> {
     let mut input = draft(url);
@@ -249,7 +249,10 @@ async fn moving_an_instance_does_not_transfer_the_previous_endpoint_cooldown() -
     })
     .await?;
     let checked = send(&host, detect(moved.revision)).await?;
-    assert_eq!(checked.providers[0].models[0].status, "supported");
+    assert_eq!(
+        checked.providers[0].models[0].status,
+        ModelStatus::Supported
+    );
     a.await??;
     b.await??;
     Ok(())

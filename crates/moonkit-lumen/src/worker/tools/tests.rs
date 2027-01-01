@@ -262,7 +262,9 @@ fn searches_inherit_workspace_ignore_rules_and_page_results() -> io::Result<()> 
         .filter_map(Value::as_str)
         .collect();
     paths.sort_unstable();
-    assert_eq!(paths, ["src/one.rs", "src/private_ok.rs"]);
+    let first = Path::new("src").join("one.rs");
+    let second = Path::new("src").join("private_ok.rs");
+    assert_eq!(json!(paths), json!([first, second]));
     let result = workspace(
         &dir,
         "grep",
@@ -274,7 +276,7 @@ fn searches_inherit_workspace_ignore_rules_and_page_results() -> io::Result<()> 
         "grep",
         &json!({"pattern":"blue","glob":"**/*.rs","output_mode":"count","head_limit":1}),
     )?;
-    assert_eq!(result["counts"], json!([{"path":"src/one.rs","count":2}]));
+    assert_eq!(result["counts"], json!([{"path":first,"count":2}]));
     assert_eq!(result["truncated"], true);
     let result = workspace(
         &dir,
@@ -283,7 +285,7 @@ fn searches_inherit_workspace_ignore_rules_and_page_results() -> io::Result<()> 
     )?;
     assert_eq!(
         result["matches"],
-        json!([{"path":"src/private_ok.rs","line":2,"match":"Fn blue blue","block":["1:before","2:Fn blue blue","3:after"]}])
+        json!([{"path":second,"line":2,"match":"Fn blue blue","block":["1:before","2:Fn blue blue","3:after"]}])
     );
     assert_eq!(result["truncated"], false);
     let multiline = workspace(
@@ -291,7 +293,7 @@ fn searches_inherit_workspace_ignore_rules_and_page_results() -> io::Result<()> 
         "grep",
         &json!({"pattern":"before.Fn","multiline":true,"path":"src/one.rs"}),
     )?;
-    assert_eq!(multiline["files"], json!(["src/one.rs"]));
+    assert_eq!(multiline["files"], json!([first]));
     Ok(())
 }
 

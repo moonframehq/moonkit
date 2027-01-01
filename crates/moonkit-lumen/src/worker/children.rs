@@ -49,8 +49,12 @@ pub(super) struct Children(Mutex<HashMap<String, Active>>);
 
 impl Children {
     pub(super) fn stop(&self, card: &str) {
-        if let Ok(all) = self.0.lock()
-            && let Some(child) = all.values().find(|c| c.card == card)
+        if let Some(child) = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .find(|c| c.card == card)
         {
             child.stop.cancel();
         }
@@ -60,16 +64,20 @@ impl Children {
         let stop = self
             .0
             .lock()
-            .ok()
-            .and_then(|all| all.get(id).map(|child| child.stop.clone()));
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .map(|child| child.stop.clone());
         if let Some(stop) = stop {
             stop.cancelled().await;
         }
     }
 
     pub(super) fn step(&self, id: &str, step: &str) {
-        if let Ok(mut all) = self.0.lock()
-            && let Some(child) = all.get_mut(id)
+        if let Some(child) = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(id)
         {
             child.steps.insert(step.into());
         }
@@ -78,16 +86,17 @@ impl Children {
     pub(super) fn parent(&self, step: &str) -> Option<String> {
         self.0
             .lock()
-            .ok()?
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .find(|c| c.steps.contains(step))
             .map(|c| c.card.clone())
     }
 
     pub(super) fn allowed(&self, call: &ToolCall) -> bool {
-        let Ok(all) = self.0.lock() else {
-            return false;
-        };
+        let all = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(child) = all.values().find(|c| c.steps.contains(&call.id)) {
             return !child.stop.is_cancelled() && ALLOWED.contains(&call.name.as_str());
         }
@@ -96,9 +105,10 @@ impl Children {
     }
 
     pub(super) fn finish(&self, host: &Host<'_>) {
-        let Ok(mut all) = self.0.lock() else {
-            return;
-        };
+        let mut all = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (_, child) in all.drain() {
             child.stop.cancel();
             report(
@@ -113,9 +123,10 @@ impl Children {
         let Some(card) = host.existing_card(id) else {
             return;
         };
-        let Ok(mut all) = self.0.lock() else {
-            return;
-        };
+        let mut all = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         all.insert(id.into(), Active {
             card: card.clone(),
             stop: CancellationToken::new(),
@@ -128,7 +139,12 @@ impl Children {
     }
 
     pub(super) fn ended(&self, host: &Host<'_>, id: &str, outcome: SubAgentOutcome, steps: usize) {
-        let Some(child) = self.0.lock().ok().and_then(|mut all| all.remove(id)) else {
+        let Some(child) = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(id)
+        else {
             return;
         };
         let (state, label) = match outcome {
@@ -172,3 +188,6 @@ fn report(host: &Host<'_>, card: &str, report: Report) {
         wire::SessionUpdate::ToolCallUpdate(update),
     ));
 }
+
+#[cfg(test)]
+mod tests;

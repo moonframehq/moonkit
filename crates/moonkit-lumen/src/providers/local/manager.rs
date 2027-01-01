@@ -1,6 +1,9 @@
 //! Only explicitly consented search and download operations have network
 //! effects. The host service handles native weights, leases and cache I/O.
-use std::time::{Duration, Instant};
+use {
+    crate::protocol::ModelStatus,
+    std::time::{Duration, Instant},
+};
 
 use {
     crate::protocol::{
@@ -94,7 +97,7 @@ fn registration(entry: LocalModelEntry) -> Account {
         id: entry.id().into(),
         choice: Uuid::new_v4().to_string(),
         enabled: true,
-        status: "untested".into(),
+        status: ModelStatus::Untested,
         ..Model::default()
     };
     let provider = Provider {

@@ -36,23 +36,28 @@ impl Continuation {
         destination: Destination,
         choice: &str,
         scope: Option<String>,
-    ) -> Result<(), wire::Error> {
+    ) {
         // Keep only the small header until the first complete checkpoint.
         // The previous turn remains intact if this attempt fails early.
         let mut state = session.state.header();
         state.history_origin = Some(destination);
         state.history_choice = Some(choice.into());
         state.history_scope = scope;
-        *self.0.lock().map_err(|_| wire::Error::internal_error())? = Some(Pending {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Pending {
             path: session.path.clone(),
             state,
         });
-        Ok(())
     }
 
     async fn save(&self, history: Vec<ChatMessage>, step: Step<'_>) -> Result<bool, wire::Error> {
         let (path, mut state, pipeline) = {
-            let mut guard = self.0.lock().map_err(|_| wire::Error::internal_error())?;
+            let mut guard = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let pending = guard.as_mut().ok_or_else(wire::Error::internal_error)?;
             let mut state = pending.state.header();
             state.interrupted = matches!(step, Step::Tools);
@@ -77,7 +82,10 @@ impl Continuation {
             tokio::task::spawn_blocking(move || (Session::stage(&path, &mut state), state))
                 .await
                 .map_err(|_| wire::Error::internal_error())?;
-        let mut guard = self.0.lock().map_err(|_| wire::Error::internal_error())?;
+        let mut guard = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let pending = guard.as_mut().ok_or_else(wire::Error::internal_error)?;
         Session::publish(&pending.path, file?, pipeline)?;
         pending.state = state;
@@ -88,11 +96,14 @@ impl Continuation {
         &self,
         messages: &[ChatMessage],
     ) -> moonkit_harness::Result<(PathBuf, Option<String>)> {
-        let fail = || Error::Blocked(STORAGE.into());
+        let fail = || Error::from(super::routing::Block::Storage);
         self.save(messages.to_vec(), Step::Tools)
             .await
             .map_err(|_| fail())?;
-        let guard = self.0.lock().map_err(|_| fail())?;
+        let guard = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let pending = guard.as_ref().ok_or_else(fail)?;
         Ok((pending.path.clone(), pending.state.checkpoint.clone()))
     }
@@ -109,7 +120,7 @@ impl Continuation {
         session.state = self
             .0
             .lock()
-            .map_err(|_| wire::Error::internal_error())?
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
             .ok_or_else(wire::Error::internal_error)?
             .state;
@@ -117,7 +128,12 @@ impl Continuation {
     }
 
     pub(super) fn recover(&self, session: &mut Session) -> bool {
-        let Some(pending) = self.0.lock().ok().and_then(|mut p| p.take()) else {
+        let Some(pending) = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        else {
             return false;
         };
         if pending.state.history.is_empty() {
@@ -200,99 +216,4 @@ pub(super) fn strip_notes(messages: &mut [ChatMessage]) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn only_plain_followups_overlap_the_directory_sync() -> anyhow::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("session.json");
-        let mut previous: State = serde_json::from_value(serde_json::json!({
-            "cwd": "/work", "version": 1, "history": []
-        }))?;
-        let answer = vec![ChatMessage::user("hello"), ChatMessage::assistant("hi")];
-        let start = |state: &mut State| {
-            Continuation(Mutex::new(Some(Pending {
-                path: path.clone(),
-                state: state.header(),
-            })))
-        };
-        for (warm, interrupted) in [(false, false), (true, false), (true, true)] {
-            previous.history = if warm {
-                answer.clone()
-            } else {
-                vec![]
-            };
-            previous.interrupted = interrupted;
-            let turn = start(&mut previous);
-            let deferred = turn
-                .save(answer.clone(), Step::Answer(&mut previous))
-                .await
-                .map_err(|_| anyhow::anyhow!(STORAGE))?;
-            assert_eq!(deferred, warm && !interrupted);
-            let saved: State = serde_json::from_slice(&std::fs::read(&path)?)?;
-            assert_eq!(saved.history, answer);
-            if deferred {
-                super::super::journal::sync_parent(&path)?;
-            }
-        }
-        previous.interrupted = false;
-        let tools = start(&mut previous);
-        for step in [Step::Tools, Step::Answer(&mut previous)] {
-            let deferred = tools
-                .save(answer.clone(), step)
-                .await
-                .map_err(|_| anyhow::anyhow!(STORAGE))?;
-            assert!(!deferred);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn recovery_preserves_the_verified_role_and_literal_user_markup() {
-        let body = "<role>Reviewer</role>\n<memory>\nprevious prompt\n</memory>\nInstructions\n";
-        let user = "new words <memory>\nliteral\n</memory>";
-        let mut message = ChatMessage::user(format!(
-            "<sheprd device=\"phone_app\" sum=\"{:016x}\">\n{body}</sheprd>\n{user}",
-            crate::context::checksum(body)
-        ));
-        omit_start_memory(&mut message);
-        let ChatMessage::User {
-            content: UserContent::Text(text),
-            ..
-        } = &message
-        else {
-            panic!("lost user message");
-        };
-        assert!(
-            text.contains("phone_app")
-                && text.contains("Reviewer")
-                && text.contains("Instructions")
-        );
-        assert!(!text.contains("previous prompt"));
-        strip_notes(std::slice::from_mut(&mut message));
-        assert_eq!(message, ChatMessage::user(user));
-    }
-
-    #[test]
-    fn only_verified_sheprd_prefixes_are_removed_from_portable_history() {
-        let note = "private chat settings\n";
-        let tagged = format!(
-            "<sheprd sum=\"{:016x}\">\n{note}</sheprd>\n",
-            crate::context::checksum(note)
-        );
-        let literal = "<sheprd sum=\"wrong\">\nuser example\n</sheprd>";
-        let mut messages = [
-            ChatMessage::user(format!("{tagged}{tagged}question")),
-            ChatMessage::user_multimodal(vec![ContentPart::Text(format!("{tagged}next"))]),
-            ChatMessage::user(literal),
-        ];
-        strip_notes(&mut messages);
-        assert_eq!(messages[0], ChatMessage::user("question"));
-        assert_eq!(
-            messages[1],
-            ChatMessage::user_multimodal(vec![ContentPart::Text("next".into())])
-        );
-        assert_eq!(messages[2], ChatMessage::user(literal));
-    }
-}
+mod tests;

@@ -127,9 +127,23 @@ async fn start(profile: Profile) -> Result<UnixStream> {
         result => return result,
     }
 
+    let mut child = helper_command(&std::env::current_exe()?)?.spawn()?;
+    let mut input = child.stdin.take().ok_or(Error::Protocol)?;
+    input.write_all(profile.name().as_bytes()).await?;
+    drop(input);
+    let mut ready = child.stdout.take().ok_or(Error::Protocol)?;
+    if ready.read_u8().await? != 1 {
+        return Err(Error::Protocol);
+    }
+    // The service must outlive this runtime. Tokio reaps detached children.
+    drop(child);
+    dial(&path).await
+}
+
+fn helper_command(executable: &Path) -> Result<Command> {
     // Do not pass a chat's provider keys, tool settings, or working tree to
     // a long-lived process shared by subsequent chats.
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command = Command::from(crate::platform::command(executable));
     command
         .arg("moltis-local-host")
         .current_dir("/")
@@ -144,17 +158,7 @@ async fn start(profile: Profile) -> Result<UnixStream> {
             command.env(key, value);
         }
     }
-    let mut child = command.spawn()?;
-    let mut input = child.stdin.take().ok_or(Error::Protocol)?;
-    input.write_all(profile.name().as_bytes()).await?;
-    drop(input);
-    let mut ready = child.stdout.take().ok_or(Error::Protocol)?;
-    if ready.read_u8().await? != 1 {
-        return Err(Error::Protocol);
-    }
-    // The service must outlive this runtime. Tokio reaps detached children.
-    drop(child);
-    dial(&path).await
+    Ok(command)
 }
 
 /// Run the profile-local inference service in the current runtime.
@@ -230,37 +234,4 @@ async fn serve(listener: UnixListener, service: host::Service) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_cancelled_launcher_never_keeps_the_next_start_waiting() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("start.lock");
-        let first = File::create(&path)?;
-        first.lock()?;
-        let mut pending = Box::pin(acquire_start(File::open(&path)?));
-        assert!(futures_util::poll!(&mut pending).is_pending());
-        drop(pending);
-        drop(first);
-        let mut next = std::pin::pin!(acquire_start(File::open(&path)?));
-        assert!(matches!(
-            futures_util::poll!(&mut next),
-            std::task::Poll::Ready(Ok(_))
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn a_cold_start_leaves_the_settings_store_private() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
-        let config = root.path().join("providers/simple");
-        let paths = Paths::prepare(config.clone(), root.path().to_owned(), Profile::Simple)?;
-        assert!(private_file::check_existing(&config.join("settings.lock"))?);
-        assert!(!private_file::check_existing(
-            &config.join("settings.json")
-        )?);
-        assert!(paths.socket().as_os_str().len() < 104);
-        Ok(())
-    }
-}
+mod tests;

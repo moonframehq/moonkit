@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use {crate::protocol::ModelStatus, std::collections::HashMap};
 
 use {
     crate::protocol::{Draft, Model, Preset, Provider, Snapshot, VERSION},
@@ -161,7 +161,7 @@ impl Account {
         for model in models {
             model.choice = Uuid::new_v4().to_string();
             model.tuning.fallbacks.clear();
-            model.status = "untested".into();
+            model.status = ModelStatus::Untested;
             model.reason = None;
         }
     }
@@ -191,7 +191,7 @@ impl Account {
             let mut model = old.remove(id).unwrap_or_else(|| Model {
                 id: id.into(),
                 choice: Uuid::new_v4().to_string(),
-                status: "untested".into(),
+                status: ModelStatus::Untested,
                 enabled: true,
                 ..Model::default()
             });
@@ -207,9 +207,9 @@ impl Account {
 
     pub(super) fn usable(&self) -> impl Iterator<Item = &Model> {
         let p = &self.provider;
-        p.models
-            .iter()
-            .filter(move |m| p.enabled && p.ready && m.enabled && m.status != "unsupported")
+        p.models.iter().filter(move |m| {
+            p.enabled && p.ready && m.enabled && m.status != ModelStatus::Unsupported
+        })
     }
 }
 

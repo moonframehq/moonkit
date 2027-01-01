@@ -4,7 +4,7 @@
 
 mod auxiliary;
 
-use std::sync::atomic::Ordering;
+use {crate::protocol::ModelStatus, std::sync::atomic::Ordering};
 
 use {
     super::session::State,
@@ -49,6 +49,25 @@ impl Destination {
     }
 }
 
+/// Only these host failures have messages safe to show on the ACP channel.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Block {
+    #[error("{CHANGED}")]
+    Changed,
+    #[error("{}", super::effects::UNCERTAIN)]
+    Uncertain,
+    #[error("{}", super::continuity::STORAGE)]
+    Storage,
+    #[error("{}", auxiliary::BLOCKED)]
+    Auxiliary,
+}
+
+impl From<Block> for Error {
+    fn from(reason: Block) -> Self {
+        Self::HostBlocked(std::sync::Arc::new(reason))
+    }
+}
+
 pub(super) struct Revision {
     profile: &'static str,
     number: u64,
@@ -65,7 +84,7 @@ impl Revision {
         if current == Some(self.number) {
             return Ok(());
         }
-        Err(Error::Blocked(CHANGED.into()))
+        Err(Block::Changed.into())
     }
 }
 
@@ -75,7 +94,7 @@ fn find<'a>(snapshot: &'a Snapshot, choice: &str) -> Option<(Destination, &'a Mo
         .iter()
         .filter(|p| p.ready && p.enabled)
         .flat_map(|p| p.models.iter().map(move |m| (p, m)))
-        .filter(|(_, m)| m.choice == choice && m.enabled && m.status != "unsupported");
+        .filter(|(_, m)| m.choice == choice && m.enabled && m.status != ModelStatus::Unsupported);
     let (p, m) = matched.next()?;
     if matched.next().is_some() || choice.is_empty() {
         return None;
@@ -101,7 +120,7 @@ fn route(snapshot: &Snapshot, primary: Option<&str>) -> Option<Vec<Destination>>
     if choices.is_empty() {
         return Some(result);
     }
-    let usable = |m: &Model| matches!(m.status.as_str(), "untested" | "supported");
+    let usable = |m: &Model| m.status.routable();
     if !snapshot.supports_routing
         || choices.len() > MAX_FALLBACKS
         || !usable(model)
@@ -222,11 +241,12 @@ fn failure(error: Error) -> wire::Error {
             | Error::Provider(Provider::DeliveryUnknown | Provider::ContextLengthInterrupted)
     );
     let failure = out::failure(match error {
-        Error::Blocked(reason) if reason == super::effects::UNCERTAIN => super::effects::UNCERTAIN,
-        Error::Blocked(reason) if reason == super::continuity::STORAGE => {
-            super::continuity::STORAGE
+        Error::HostBlocked(reason) => {
+            if let Some(block) = reason.downcast_ref::<Block>() {
+                return out::failure(block.to_string());
+            }
+            CHANGED
         },
-        Error::Blocked(reason) if reason == auxiliary::BLOCKED => auxiliary::BLOCKED,
         Error::Blocked(_) => CHANGED,
         Error::Provider(Provider::Authentication | Provider::PermissionDenied) => {
             "Sign in again in Settings > Models."
@@ -315,7 +335,7 @@ pub(super) async fn complete(
         *host
             .destination
             .lock()
-            .map_err(|_| wire::Error::internal_error())? = destination.label();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = destination.label();
         let mut provider = resolved.provider;
         let effort = session.state.effort.filter(|_| index == 0);
         if let Some(effort) = effort {
@@ -337,7 +357,7 @@ pub(super) async fn complete(
             portable(&mut messages);
         }
         host.continuation
-            .begin(session, destination.clone(), &destination.choice, scope)?;
+            .begin(session, destination.clone(), &destination.choice, scope);
         let mut current = message.clone();
         if !provider.supports_vision() {
             auxiliary::vision(host, &mut current, &mut extra_usage).await?;
@@ -354,7 +374,7 @@ pub(super) async fn complete(
             if index == 0 {
                 host.connect(session).await;
             }
-            host.bind_jobs(&destination.choice, turn.provider.clone())?;
+            host.bind_jobs(&destination.choice, turn.provider.clone());
             turn.tools = host.schemas();
         }
         if routed {
@@ -422,106 +442,11 @@ pub(super) async fn complete(
             json!({"stopReason":"end_turn","usage":host::usage(&extra_usage),
             "_meta":{"sheprd.provider":result.provider.provider,"sheprd.model":result.provider.model,
             "sheprd.choice":destination.choice,"sheprd.fallback":index!=0,
-            "sheprd.reasoning":effort.map(|e|e.as_str()).or(resolved.reasoning.as_deref())}}),
+            "sheprd.reasoning":effort.or(resolved.reasoning)}}),
         );
     }
     Err(out::failure(SETUP))
 }
 
 #[cfg(test)]
-mod tests {
-    use {
-        super::*,
-        moonkit_llm::{ToolCall, ToolCallArgumentDiagnostic, ToolCallArgumentSource},
-    };
-
-    #[test]
-    fn renewed_grants_explain_why_identical_labels_require_consent() {
-        let old = Destination {
-            choice: "first".into(),
-            provider: "provider".into(),
-            kind: "custom".into(),
-            alias: "Work".into(),
-            endpoint: "https://example.org/v1".into(),
-            model: "chat".into(),
-        };
-        let mut new = old.clone();
-        new.choice = "second".into();
-        assert_eq!(old.label(), new.label());
-        assert!(new.transfer_question(Some(&old)).contains("account"));
-        new.model = "vision".into();
-        assert!(new.transfer_question(Some(&old)).contains("new model"));
-    }
-
-    #[test]
-    fn local_choices_never_route_to_or_from_network_accounts() {
-        use crate::protocol::{Provider, Tuning};
-        let provider = |kind: &str, target: &str| Provider {
-            kind: kind.into(),
-            ready: true,
-            enabled: true,
-            models: vec![Model {
-                enabled: true,
-                choice: kind.into(),
-                status: "untested".into(),
-                tuning: Tuning {
-                    fallbacks: vec![target.into()],
-                    ..Default::default()
-                },
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let mut settings = Snapshot {
-            supports_routing: true,
-            providers: vec![
-                provider("local-llm", "custom"),
-                provider("custom", "local-llm"),
-            ],
-            ..Default::default()
-        };
-        assert!(route(&settings, Some("local-llm")).is_none());
-        assert!(route(&settings, Some("custom")).is_none());
-        settings.providers[0].models[0].tuning.fallbacks.clear();
-        assert!(route(&settings, Some("local-llm")).is_some());
-    }
-
-    #[test]
-    fn only_public_tool_data_crosses_the_destination_boundary() -> anyhow::Result<()> {
-        let mut messages = vec![
-            ChatMessage::Assistant {
-                content: Some("public answer".into()),
-                reasoning: Some("private thought".into()),
-                tool_calls: vec![ToolCall {
-                    id: "private id".into(),
-                    name: "read_file".into(),
-                    arguments: json!({"path":"note"}),
-                    metadata: Some(serde_json::Map::from_iter([(
-                        "thought_signature".into(),
-                        json!("private signature"),
-                    )])),
-                    argument_diagnostic: Some(ToolCallArgumentDiagnostic {
-                        source: ToolCallArgumentSource::RepairedString,
-                        raw_len: Some(7),
-                        raw_preview: Some("private preview".into()),
-                        parse_error: None,
-                    }),
-                }],
-            },
-            ChatMessage::tool("private id", "public result"),
-        ];
-        portable(&mut messages);
-        let serialized = serde_json::to_string(&messages)?;
-        assert!(!serialized.contains("private"));
-        assert!(serialized.contains("public result") && serialized.contains("public answer"));
-        let [
-            ChatMessage::Assistant { tool_calls, .. },
-            ChatMessage::Tool { tool_call_id, .. },
-        ] = messages.as_slice()
-        else {
-            anyhow::bail!("The portable history lost the tool pairing");
-        };
-        assert_eq!(tool_calls[0].id, *tool_call_id);
-        Ok(())
-    }
-}
+mod tests;

@@ -3,6 +3,7 @@
 //! alone cannot detect an external edit to the same file.
 
 use {
+    crate::protocol::ModelStatus,
     moonkit_provider_setup::OAuthClient,
     moonkit_providers::Transport,
     std::{
@@ -34,8 +35,10 @@ impl Host {
         let Some(bytes) = self.read_settings()? else {
             return Ok(Arc::default());
         };
-        if let Ok(last) = LAST.lock()
-            && let Some(parsed) = last.as_ref()
+        if let Some(parsed) = LAST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
             && parsed.bytes == bytes
             && parsed.profile == self.profile
             && parsed.dir == self.dir
@@ -45,24 +48,25 @@ impl Host {
         let mut state = self.decode(&bytes)?;
         // A limited model can expire or depend on a legacy backoff file,
         // even when settings.json is byte-for-byte unchanged.
-        if state
-            .accounts
-            .iter()
-            .any(|a| a.provider.models.iter().any(|m| m.status == "limited"))
-        {
+        if state.accounts.iter().any(|a| {
+            a.provider
+                .models
+                .iter()
+                .any(|m| m.status == ModelStatus::Limited)
+        }) {
             state.restore_legacy_limits(self);
             state.expire_limits(super::limits::now_ms());
             return Ok(Arc::new(state));
         }
         let settings = Arc::new(state);
-        if let Ok(mut last) = LAST.lock() {
-            *last = Some(Parsed {
-                dir: self.dir.clone(),
-                profile: self.profile.clone(),
-                bytes,
-                settings: Arc::clone(&settings),
-            });
-        }
+        *LAST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Parsed {
+            dir: self.dir.clone(),
+            profile: self.profile.clone(),
+            bytes,
+            settings: Arc::clone(&settings),
+        });
         Ok(settings)
     }
 }

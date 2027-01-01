@@ -200,7 +200,7 @@ impl Jobs {
         let record = Entry::new(id.clone(), target.choice.clone(), stop.clone());
         let receipt = record.metadata();
         if let Err(reason) = store.insert(record) {
-            let _ = tx.send(ToolOutcome::Failure(reason.into()));
+            let _ = tx.send(ToolOutcome::Failure(reason.to_string()));
             return;
         }
         // No paid dispatch until a crash-safe running record exists.

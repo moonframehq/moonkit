@@ -48,7 +48,7 @@ pub(crate) struct Resolved {
     pub provider: Arc<dyn LlmProvider>,
     pub choice: String,
     pub model: String,
-    pub reasoning: Option<String>,
+    pub reasoning: Option<moonkit_llm::ReasoningEffort>,
 }
 
 /// No keyring or network access. In this revision, each model's fallbacks
@@ -97,7 +97,7 @@ async fn resolve_on(host: Host, choice: Option<&str>) -> Result<Resolved> {
         provider,
         choice: model.choice.clone(),
         model: model.id.clone(),
-        reasoning: model.reasoning.clone(),
+        reasoning: model.reasoning,
     })
 }
 

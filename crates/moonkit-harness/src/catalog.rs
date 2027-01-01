@@ -50,6 +50,7 @@ impl Entry {
             let current = parameters().map_err(|error| match error {
                 Error::Cancelled | Error::Timeout => error,
                 Error::Blocked(_)
+                | Error::HostBlocked(_)
                 | Error::Interrupted(_)
                 | Error::IterationLimit(_)
                 | Error::InvalidTools(_)

@@ -1,9 +1,12 @@
-use {super::*, crate::protocol::Auxiliary};
+use {
+    super::*,
+    crate::protocol::{Auxiliary, AuxiliaryRole as Role, ModelStatus},
+};
 
-fn set(revision: u64, role: &str, choice: Option<&str>, consent: bool) -> Operation {
+fn set(revision: u64, role: Role, choice: Option<&str>, consent: bool) -> Operation {
     Operation::Auxiliary {
         revision,
-        role: role.into(),
+        role,
         choice: choice.map(str::to_owned),
         consent,
     }
@@ -27,10 +30,14 @@ async fn auxiliary_models_are_opt_in_profile_specific_and_never_follow_fallbacks
     let b = &saved.providers[0].models[1].choice;
     let revision = saved.revision;
     for denied in [
-        set(revision, "compaction", Some(a), false),
-        set(revision, "unknown", Some(a), true),
-        set(revision, "vision", Some("first"), true),
-        set(revision, "titles", other.default_choice.as_deref(), true),
+        set(revision, Role::Compaction, Some(a), false),
+        set(revision, Role::Vision, Some("first"), true),
+        set(
+            revision,
+            Role::Titles,
+            other.default_choice.as_deref(),
+            true,
+        ),
     ] {
         assert!(matches!(send(&app, denied).await, Err(Error::Auxiliary)));
     }
@@ -43,9 +50,9 @@ async fn auxiliary_models_are_opt_in_profile_specific_and_never_follow_fallbacks
         },
     })
     .await?;
-    let selected = send(&app, set(tuned.revision, "compaction", Some(a), true)).await?;
-    let selected = send(&app, set(selected.revision, "vision", Some(b), true)).await?;
-    let selected = send(&app, set(selected.revision, "titles", Some(a), true)).await?;
+    let selected = send(&app, set(tuned.revision, Role::Compaction, Some(a), true)).await?;
+    let selected = send(&app, set(selected.revision, Role::Vision, Some(b), true)).await?;
+    let selected = send(&app, set(selected.revision, Role::Titles, Some(a), true)).await?;
     let expected = Auxiliary {
         compaction: Some(a.clone()),
         vision: Some(b.clone()),
@@ -58,10 +65,10 @@ async fn auxiliary_models_are_opt_in_profile_specific_and_never_follow_fallbacks
         Some(Auxiliary::default())
     );
     assert!(matches!(
-        send(&app, set(revision, "titles", None, false)).await,
+        send(&app, set(revision, Role::Titles, None, false)).await,
         Err(Error::Stale)
     ));
-    let cleared = send(&app, set(selected.revision, "titles", None, false)).await?;
+    let cleared = send(&app, set(selected.revision, Role::Titles, None, false)).await?;
     assert_eq!(
         cleared.auxiliary.as_ref().and_then(|v| v.titles.as_ref()),
         None
@@ -107,7 +114,7 @@ async fn persisted_identity_includes_endpoint_model_account_generation_and_profi
         &app,
         set(
             saved.revision,
-            "titles",
+            Role::Titles,
             saved.default_choice.as_deref(),
             true,
         ),
@@ -138,7 +145,7 @@ async fn persisted_identity_includes_endpoint_model_account_generation_and_profi
             "endpoint" => account.provider.endpoint.push_str("/moved"),
             "instance" => account.provider.id = uuid::Uuid::new_v4().to_string(),
             "id" => account.provider.models[0].id = "replaced".into(),
-            "status" => account.provider.models[0].status = "unsupported".into(),
+            "status" => account.provider.models[0].status = ModelStatus::Unsupported,
             "duplicate" => account
                 .provider
                 .models

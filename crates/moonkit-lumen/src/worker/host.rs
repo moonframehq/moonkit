@@ -44,8 +44,13 @@ struct Card {
 struct Pending<'a, 'b>(&'a Host<'b>, i64);
 impl Drop for Pending<'_, '_> {
     fn drop(&mut self) {
-        if let Ok(mut pending) = self.0.pending.lock()
-            && pending.remove(&self.1).is_some()
+        if self
+            .0
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.1)
+            .is_some()
         {
             let _ = self.0.output.notify(
                 "$/cancel_request",
@@ -131,19 +136,14 @@ impl<'a> Host<'a> {
         let _ = self.servers.set(tools);
     }
 
-    pub(super) fn bind_jobs(
-        &self,
-        choice: &str,
-        provider: Arc<dyn moonkit_llm::LlmProvider>,
-    ) -> Result<(), wire::Error> {
+    pub(super) fn bind_jobs(&self, choice: &str, provider: Arc<dyn moonkit_llm::LlmProvider>) {
         *self
             .target
             .lock()
-            .map_err(|_| wire::Error::internal_error())? = Some(jobs::Target {
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(jobs::Target {
             choice: choice.to_owned(),
             provider,
         });
-        Ok(())
     }
 
     pub(super) fn schemas(&self) -> Vec<Value> {
@@ -212,9 +212,10 @@ impl<'a> Host<'a> {
         let wire::RequestId::Number(number) = id else {
             return ControlFlow::Continue(());
         };
-        let Ok(mut pending) = self.pending.lock() else {
-            return ControlFlow::Break(());
-        };
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(answer) = pending.remove(&number) else {
             return ControlFlow::Continue(());
         };
@@ -247,7 +248,7 @@ impl<'a> Host<'a> {
         let mut queue = self
             .guidance
             .lock()
-            .map_err(|_| wire::Error::internal_error())?;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if queue.len() >= 32 || text.len() > 128 * 1024 {
             return Err(out::failure("Too much queued guidance"));
         }
@@ -256,10 +257,10 @@ impl<'a> Host<'a> {
     }
 
     fn call_id(&self, id: &str, name: &str, arguments: &Value) -> String {
-        let Ok(mut calls) = self.calls.lock() else {
-            self.stopped.cancel();
-            return String::new();
-        };
+        let mut calls = self
+            .calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         calls
             .entry(id.to_owned())
             .or_insert_with(|| Card {
@@ -271,7 +272,11 @@ impl<'a> Host<'a> {
     }
 
     pub(super) fn existing_card(&self, id: &str) -> Option<String> {
-        self.calls.lock().ok()?.get(id).map(|card| card.id.clone())
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .map(|card| card.id.clone())
     }
 
     pub(super) fn finish(&mut self, session: &mut session::Session) {
@@ -279,20 +284,29 @@ impl<'a> Host<'a> {
             session.builtins = tools.into_builtins();
         }
         self.children.finish(self);
-        if let Ok(mut calls) = self.calls.lock() {
-            for (_, card) in calls.drain() {
-                self.complete_card(card, false, "Tool interrupted");
-            }
+        for (_, card) in self
+            .calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+        {
+            self.complete_card(card, false, "Tool interrupted");
         }
-        if let Ok(mut staged) = self.staged.lock() {
-            for id in staged.drain(..) {
-                self.emit(steer::unsteered(self.id, id));
-            }
+        for id in self
+            .staged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+        {
+            self.emit(steer::unsteered(self.id, id));
         }
-        if let Ok(mut queue) = self.guidance.lock() {
-            for (id, _) in queue.drain(..) {
-                self.emit(steer::unsteered(self.id, id));
-            }
+        for (id, _) in self
+            .guidance
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+        {
+            self.emit(steer::unsteered(self.id, id));
         }
     }
 
@@ -330,8 +344,11 @@ impl<'a> Host<'a> {
     }
 
     pub(super) fn end(&self, id: &str, success: bool, content: &str) {
-        if let Ok(mut calls) = self.calls.lock()
-            && let Some(card) = calls.remove(id)
+        if let Some(card) = self
+            .calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(id)
         {
             self.complete_card(card, success, content);
         }
@@ -424,11 +441,10 @@ impl<'a> Host<'a> {
     async fn ask(&self, call: wire::ToolCallUpdate, label: &str) -> bool {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let (send, receive) = oneshot::channel();
-        if let Ok(mut pending) = self.pending.lock() {
-            pending.insert(id, send);
-        } else {
-            return false;
-        }
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, send);
         let request = wire::RequestPermissionRequest::new(self.id.to_owned(), call, vec![
             out::manual(wire::PermissionOption::new(
                 self.option_id("allow", id),
@@ -612,12 +628,14 @@ impl moonkit_harness::Host for Host<'_> {
     }
 
     async fn steer(&self) -> Vec<String> {
-        let Ok(mut queue) = self.guidance.lock() else {
-            return Vec::new();
-        };
-        let Ok(mut staged) = self.staged.lock() else {
-            return Vec::new();
-        };
+        let mut queue = self
+            .guidance
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut staged = self
+            .staged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         queue
             .drain(..)
             .map(|(id, text)| {
@@ -631,21 +649,22 @@ impl moonkit_harness::Host for Host<'_> {
         // A steer is taken only once the durable conversation contains it.
         // finish returns any untaken prompts to the parent's queue.
         let Some(effects) = self.effects.as_ref().filter(|e| e.can_checkpoint()) else {
-            return Err(moonkit_harness::Error::Blocked(
-                super::effects::UNCERTAIN.into(),
-            ));
+            return Err(super::routing::Block::Uncertain.into());
         };
         let (path, checkpoint) = self.continuation.checkpoint(messages).await?;
         effects.checkpointed();
-        if let Ok(mut staged) = self.staged.lock() {
-            for id in staged.drain(..) {
-                self.emit(steer::steered(self.id, id));
-            }
+        for id in self
+            .staged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+        {
+            self.emit(steer::steered(self.id, id));
         }
         self.journal
             .start(&path, self.id, checkpoint, None)
             .await
-            .map_err(|_| moonkit_harness::Error::Blocked(super::continuity::STORAGE.into()))
+            .map_err(|_| super::routing::Block::Storage.into())
     }
 
     fn delegation(&self) -> Option<moonkit_harness::Delegation> {
@@ -674,17 +693,19 @@ impl moonkit_harness::Host for Host<'_> {
         }
         let (mut title, kind) = tools::describe(&call.name, &call.arguments);
         if jobs::handles(&call.name) {
-            let Ok(destination) = self.destination.lock() else {
-                return denied();
-            };
+            let destination = self
+                .destination
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(question) = jobs::question(call, &destination) else {
                 return denied();
             };
             title = question;
         } else if call.name == children::SPAWN {
-            let Ok(destination) = self.destination.lock() else {
-                return denied();
-            };
+            let destination = self
+                .destination
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if destination.is_empty() {
                 return denied();
             }
@@ -770,7 +791,11 @@ impl moonkit_harness::Host for Host<'_> {
             return ToolOutcome::Failure("Cancelled".into());
         }
         if jobs::handles(&call.name) {
-            let target = self.target.lock().ok().and_then(|t| t.clone());
+            let target = self
+                .target
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
             let (Some(target), Some(jobs), Some(card), Some(revision)) = (
                 target,
                 &self.jobs,
@@ -824,40 +849,4 @@ impl moonkit_harness::Host for Host<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_current_permission_cancellation_stops_the_turn() -> anyhow::Result<()> {
-        let output = Outbox::closed();
-        let host = Host::new("test", Path::new("."), &output);
-        let cancelled = Ok(json!({"outcome":{"outcome":"cancelled"}}));
-        let denied = Ok(json!({"outcome":{"outcome":"selected","optionId":"deny"}}));
-        let (send, mut result) = oneshot::channel();
-        host.pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(1, send);
-        assert!(
-            host.answer(wire::RequestId::Number(0), &cancelled)
-                .is_continue()
-        );
-        assert!(
-            host.answer(wire::RequestId::Number(1), &denied)
-                .is_continue()
-        );
-        assert!(!result.try_recv()?);
-
-        let (send, mut result) = oneshot::channel();
-        host.pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(2, send);
-        assert!(
-            host.answer(wire::RequestId::Number(2), &cancelled)
-                .is_break()
-        );
-        assert_eq!(result.try_recv(), Err(oneshot::error::TryRecvError::Closed));
-        Ok(())
-    }
-}
+mod tests;

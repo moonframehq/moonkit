@@ -6,9 +6,13 @@ crate has no application or UI dependencies.
 
 | Build | Capabilities |
 | --- | --- |
-| Default | Serde types for versioned provider requests, responses and events |
+| Default | Versioned provider requests, responses and events using runtime-free `moonkit-llm` settings |
 | `worker` | ACP worker, workspace tools, subagents, recovery and provider management |
 | `local` | Worker plus a shared inference process on Unix, with GGUF and Apple Silicon MLX support |
+
+Use the enums re-exported by `protocol` for model status, reasoning effort,
+tuning options and auxiliary roles. Their serialized names match version 1
+of the private protocol. Unknown choices are rejected when decoding.
 
 ## Integrate a helper
 

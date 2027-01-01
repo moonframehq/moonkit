@@ -1,8 +1,8 @@
 //! Settings operations run in a single-use helper, independently of chats.
 
 use {
-    crate::protocol::{Event, Operation, Snapshot},
-    moonkit_llm::{Error as ModelError, ReasoningEffort},
+    crate::protocol::{Event, ModelStatus, Operation, Snapshot},
+    moonkit_llm::Error as ModelError,
     moonkit_provider_setup::{
         CancellationToken, Error as SetupError, ProbeOutcome, ProbeRunner, ProbeTarget,
         discover_models, model_candidates,
@@ -53,7 +53,7 @@ impl Host {
                 consent,
             } => {
                 state.check(revision)?;
-                state.set_auxiliary(&self.profile, &role, choice, consent)?;
+                state.set_auxiliary(&self.profile, role, choice, consent)?;
             },
             Operation::Import {
                 revision,
@@ -253,7 +253,7 @@ impl Host {
                 model.tuning.fallbacks.clone_from(&tuning.fallbacks);
                 if model.tuning != tuning {
                     model.tuning = tuning;
-                    model.status = "untested".into();
+                    model.status = ModelStatus::Untested;
                     model.reason = None;
                 }
             },
@@ -265,9 +265,6 @@ impl Host {
                 reasoning,
             } => {
                 state.check(revision)?;
-                if let Some(value) = &reasoning {
-                    ReasoningEffort::try_from(value.as_str()).map_err(|_| Error::Invalid)?;
-                }
                 let account = state
                     .accounts
                     .iter_mut()

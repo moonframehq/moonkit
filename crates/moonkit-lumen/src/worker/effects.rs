@@ -53,7 +53,7 @@ impl Action {
 
 #[derive(Default)]
 struct Batch {
-    actions: Vec<Action>,
+    actions: Arc<[Action]>,
     // A dropped execution (e.g. a runner timeout) is not a known result.
     outstanding: usize,
 }
@@ -69,7 +69,6 @@ pub(super) struct Effects {
     paused: PathBuf,
     marker: PathBuf,
     batch: Mutex<Batch>,
-    publishing: tokio::sync::Mutex<()>,
     lease: Arc<Lease>,
 }
 
@@ -97,7 +96,9 @@ impl Effects {
             if bytes.len() > LIMIT {
                 return Err(unavailable(()));
             }
-            batch.actions = serde_json::from_slice(&bytes).map_err(unavailable)?;
+            batch.actions = serde_json::from_slice::<Vec<Action>>(&bytes)
+                .map_err(unavailable)?
+                .into();
             if batch.actions.is_empty() || batch.actions.len() > MAX_ACTIONS {
                 return Err(unavailable(()));
             }
@@ -107,13 +108,18 @@ impl Effects {
             paused,
             marker,
             batch: Mutex::new(batch),
-            publishing: tokio::sync::Mutex::new(()),
             lease: Arc::new(Lease { _lock: lock }),
         })
     }
 
+    fn batch(&self) -> std::sync::MutexGuard<'_, Batch> {
+        self.batch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(super) fn pending(&self) -> bool {
-        self.batch.lock().map_or(true, |b| !b.actions.is_empty())
+        !self.batch().actions.is_empty()
     }
 
     // Picker changes must not accidentally lift the recovery barrier.
@@ -133,61 +139,70 @@ impl Effects {
         let Some(action) = Action::from_call(call) else {
             return Ok(None);
         };
-        // Only publication is serialized. File operations run in parallel.
-        // Cancellation during the slow flush can only drop an unpublished
-        // temporary file. No detached task can arm a later session.
-        let _publishing = self.publishing.lock().await;
-        let mut actions = self.batch.lock().map_err(unavailable)?.actions.clone();
-        if actions.len() >= MAX_ACTIONS {
-            return Err(unavailable(()));
-        }
-        actions.push(action);
-        let bytes = serde_json::to_vec(&actions).map_err(unavailable)?;
-        if bytes.len() > LIMIT {
-            return Err(unavailable(()));
-        }
-        let dir = self
-            .normal
-            .parent()
-            .ok_or_else(|| unavailable(()))?
-            .to_owned();
-        let file = tokio::task::spawn_blocking(move || -> std::io::Result<NamedTempFile> {
-            let mut file = NamedTempFile::new_in(dir)?;
-            file.write_all(&bytes)?;
-            file.as_file().sync_all()?;
-            Ok(file)
-        })
-        .await
-        .map_err(unavailable)?
-        .map_err(unavailable)?;
-        revision
-            .check()
-            .await
-            .map_err(|_| out::failure(super::routing::CHANGED))?;
+        self.publish(action, || revision.check()).await.map(Some)
+    }
 
-        // No await between the final revision check and arming the action.
-        // The previous dispatch could have returned while we were flushing.
-        let mut batch = self.batch.lock().map_err(unavailable)?;
-        file.persist(&self.marker).map_err(unavailable)?;
-        if actions.len() == 1 {
-            fs::rename(&self.normal, &self.paused).map_err(unavailable)?;
+    async fn publish<F: Future<Output = moonkit_harness::Result<()>> + Send>(
+        &self,
+        action: Action,
+        check: impl Fn() -> F + Send,
+    ) -> Result<Arc<Lease>, wire::Error> {
+        // Flush without holding the batch lock. If a peer published while
+        // we were staging, rebuild the marker from its new action list.
+        loop {
+            let previous = self.batch().actions.clone();
+            let mut actions = previous.to_vec();
+            if actions.len() >= MAX_ACTIONS {
+                return Err(unavailable(()));
+            }
+            actions.push(action.clone());
+            let bytes = serde_json::to_vec(&actions).map_err(unavailable)?;
+            if bytes.len() > LIMIT {
+                return Err(unavailable(()));
+            }
+            let dir = self
+                .normal
+                .parent()
+                .ok_or_else(|| unavailable(()))?
+                .to_owned();
+            let file = tokio::task::spawn_blocking(move || -> std::io::Result<NamedTempFile> {
+                let mut file = NamedTempFile::new_in(dir)?;
+                file.write_all(&bytes)?;
+                file.as_file().sync_all()?;
+                Ok(file)
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(unavailable)?;
+            check()
+                .await
+                .map_err(|_| out::failure(super::routing::CHANGED))?;
+
+            // No await between the final revision check and arming the action.
+            // The previous dispatch could have returned while we were flushing.
+            let mut batch = self.batch();
+            if !Arc::ptr_eq(&previous, &batch.actions) {
+                continue;
+            }
+            file.persist(&self.marker).map_err(unavailable)?;
+            if actions.len() == 1 {
+                fs::rename(&self.normal, &self.paused).map_err(unavailable)?;
+            }
+            batch.actions = actions.into();
+            // Arm in memory before syncing so a sync failure leaves the
+            // barrier active in this worker too. No tool may run on failure.
+            batch.outstanding += 1;
+            super::journal::sync_parent(&self.marker).map_err(unavailable)?;
+            return Ok(self.lease.clone());
         }
-        batch.actions = actions;
-        // Arm in memory before syncing so a sync failure leaves the
-        // barrier active in this worker too. No tool may run on failure.
-        batch.outstanding += 1;
-        super::journal::sync_parent(&self.marker).map_err(unavailable)?;
-        Ok(Some(self.lease.clone()))
     }
 
     pub(super) fn returned(&self) {
-        if let Ok(mut batch) = self.batch.lock() {
-            batch.outstanding -= 1;
-        }
+        self.batch().outstanding -= 1;
     }
 
     pub(super) fn can_checkpoint(&self) -> bool {
-        self.batch.lock().is_ok_and(|b| b.outstanding == 0) && Arc::strong_count(&self.lease) == 1
+        self.batch().outstanding == 0 && Arc::strong_count(&self.lease) == 1
     }
 
     // A crash just after publishing .json can leave the preceding history
@@ -204,9 +219,8 @@ impl Effects {
     }
 
     pub(super) fn checkpointed(&self) {
-        if let Ok(mut batch) = self.batch.lock()
-            && !batch.actions.is_empty()
-        {
+        let mut batch = self.batch();
+        if !batch.actions.is_empty() {
             *batch = Batch::default();
             let _ = fs::remove_file(&self.paused);
             let _ = fs::remove_file(&self.marker);
@@ -214,14 +228,12 @@ impl Effects {
     }
 
     pub(super) fn warning(&self) -> Option<String> {
-        let Ok(batch) = self.batch.lock() else {
-            return Some(UNAVAILABLE.to_owned());
-        };
+        let batch = self.batch();
         if batch.actions.is_empty() {
             return None;
         }
         let mut text = format!("{UNCERTAIN}\nThese approved actions may have run.");
-        for action in &batch.actions {
+        for action in batch.actions.iter() {
             text.push_str("\n• ");
             text.push_str(&action.tool);
             if let Some(path) = &action.path {
@@ -256,68 +268,4 @@ impl Effects {
 }
 
 #[cfg(test)]
-mod tests {
-    use {super::*, serde_json::json};
-
-    #[test]
-    fn invalid_or_missing_marker_cannot_resume_the_paused_session() -> anyhow::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("private/chat.json");
-        let paused = path.with_extension("paused");
-        let marker = path.with_extension("pending");
-        private_file::prepare(&paused)?;
-        let lock = Arc::new(tempfile::tempfile()?);
-        let open = || Effects::open(&path, lock.clone(), true);
-        assert!(open().is_err());
-        private_file::prepare(&marker)?;
-        let valid = r#"[{"tool":"edit_file","path":"file"}]"#;
-        for invalid in ["[]", "invalid", r#"[{"tool":"edit_file","content":"x"}]"#] {
-            fs::write(&marker, invalid)?;
-            assert!(open().is_err());
-        }
-        fs::write(&marker, format!("{valid}{}", " ".repeat(LIMIT)))?;
-        assert!(open().is_err());
-        fs::write(&marker, valid)?;
-        let effects = open().map_err(|_| anyhow::anyhow!("valid record rejected"))?;
-        assert_eq!(effects.current_path(), paused);
-        let detached = effects.lease.clone();
-        assert!(!effects.can_checkpoint());
-        drop(detached);
-        effects
-            .batch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .outstanding = 1;
-        assert!(!effects.can_checkpoint());
-        effects.returned();
-        assert!(effects.can_checkpoint());
-        drop(effects);
-
-        // Kill after a completed checkpoint has been renamed into place,
-        // before either old sidecar has been removed.
-        private_file::prepare(&path)?;
-        let saved = open().map_err(|_| anyhow::anyhow!("checkpoint rejected"))?;
-        assert!(saved.warning().is_none());
-        saved.remove_stale();
-        assert!(path.exists() && !paused.exists() && !marker.exists());
-        Ok(())
-    }
-
-    #[test]
-    fn marker_omits_external_arguments_and_excludes_read_only_tools() -> anyhow::Result<()> {
-        let mut call = ToolCall {
-            id: "private-id".into(),
-            name: "mcp__fixture__operation".into(),
-            arguments: json!({"path":"sensitive","body":"private"}),
-            metadata: None,
-            argument_diagnostic: None,
-        };
-        assert_eq!(
-            serde_json::to_value(Action::from_call(&call))?,
-            json!({"tool":"mcp__fixture__operation","path":null})
-        );
-        call.name = "read_file".into();
-        assert!(Action::from_call(&call).is_none());
-        Ok(())
-    }
-}
+mod tests;

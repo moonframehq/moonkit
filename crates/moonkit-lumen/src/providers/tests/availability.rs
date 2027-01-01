@@ -1,7 +1,7 @@
 //! All requests stay on loopback and the disposable host uses file credentials.
 use {
     super::*,
-    crate::protocol::Tuning,
+    crate::protocol::{ModelStatus, Tuning},
     tokio::{net::TcpStream, time::timeout},
 };
 
@@ -39,7 +39,7 @@ async fn discovery_and_inconclusive_checks_preserve_denial_until_a_successful_re
     let choice = saved.providers[0].models[0].choice.clone();
     let rejected = send(&host, detect(&saved, Some("first"))).await?;
     let model = &rejected.providers[0].models[0];
-    assert_eq!(model.status, "unsupported");
+    assert_eq!(model.status, ModelStatus::Unsupported);
     assert_eq!(
         model.reason.as_deref(),
         Some("The account cannot access this model")
@@ -59,7 +59,10 @@ async fn discovery_and_inconclusive_checks_preserve_denial_until_a_successful_re
         Err(Error::Missing)
     ));
     let restored = send(&host, detect(&failed, Some("first"))).await?;
-    assert_eq!(restored.providers[0].models[0].status, "supported");
+    assert_eq!(
+        restored.providers[0].models[0].status,
+        ModelStatus::Supported
+    );
     assert!(restored.providers[0].models[0].reason.is_none());
     let missing = send(&host, detect(&restored, Some("first"))).await?;
     assert_eq!(
@@ -76,11 +79,14 @@ async fn discovery_and_inconclusive_checks_preserve_denial_until_a_successful_re
     })
     .await?;
     let model = &changed.providers[0].models[0];
-    assert_eq!(model.status, "untested");
+    assert_eq!(model.status, ModelStatus::Untested);
     assert!(model.reason.is_none());
     assert_eq!(model.choice, choice);
     let checked = send(&host, detect(&changed, Some("first"))).await?;
-    assert_eq!(checked.providers[0].models[0].status, "supported");
+    assert_eq!(
+        checked.providers[0].models[0].status,
+        ModelStatus::Supported
+    );
     server.await??;
     Ok(())
 }
@@ -116,7 +122,7 @@ async fn limited_batch_expires_without_claiming_skipped_models_or_retesting_them
         .await?;
     server.await??;
     let models = &limited.providers[0].models;
-    assert_eq!(models[0].status, "limited");
+    assert_eq!(models[0].status, ModelStatus::Limited);
     assert!(models[0].reason.is_some());
     assert_eq!(models[1], saved.providers[0].models[1]);
     let messages = events.borrow().join(" ");
@@ -229,10 +235,16 @@ async fn independent_helper_processes_merge_results_but_reject_new_stale_request
     .await??;
     let result = host.load()?.snapshot("simple");
     assert_eq!(result.revision, saved.revision + 2);
-    assert_eq!(result.providers[0].models[0].status, "unsupported");
-    assert_eq!(result.providers[0].models[1].status, "supported");
-    assert_eq!(result.providers[1].models[0].status, "supported");
-    assert_eq!(result.providers[1].models[1].status, "unsupported");
+    assert_eq!(
+        result.providers[0].models[0].status,
+        ModelStatus::Unsupported
+    );
+    assert_eq!(result.providers[0].models[1].status, ModelStatus::Supported);
+    assert_eq!(result.providers[1].models[0].status, ModelStatus::Supported);
+    assert_eq!(
+        result.providers[1].models[1].status,
+        ModelStatus::Unsupported
+    );
     Ok(())
 }
 
@@ -283,14 +295,14 @@ async fn old_helper_rate_limit_expires_without_writing_to_the_profile() -> anyho
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let id = create(&host, &listener).await?;
     let mut old = host.load()?;
-    old.accounts[0].provider.models[0].status = "limited".into();
+    old.accounts[0].provider.models[0].status = ModelStatus::Limited;
     let bytes = serde_json::to_vec(&old)?;
     assert!(!String::from_utf8_lossy(&bytes).contains("availability"));
     let path = host.dir.join("settings.json");
     std::fs::write(&path, &bytes)?;
     let backoff = host.dir.join(format!("probe-{id}.json"));
     crate::private_file::prepare(&backoff)?;
-    for (until, expected) in [(u64::MAX, "limited"), (1, "untested")] {
+    for (until, expected) in [(u64::MAX, ModelStatus::Limited), (1, ModelStatus::Untested)] {
         std::fs::write(
             &backoff,
             serde_json::to_vec(&serde_json::json!({"until_ms":until,"delay_ms":1000}))?,
