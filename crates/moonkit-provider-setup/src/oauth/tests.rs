@@ -2,12 +2,12 @@
 #[path = "../../tests/support/mod.rs"]
 mod support;
 
-use {super::*, support::fixture};
+use {crate::oauth::*, support::fixture};
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn copilot_exchanges_the_github_grant_privately_and_validates_the_api_origin() {
     let (base, requests) = fixture(vec![
-        (200,r#"{"device_code":"private","user_code":"TEST","verification_uri":"https://github.com/login/device"}"#),
+        (200,r#"{"device_code":"private","user_code":"TEST","verification_uri":"https://github.com/login/device","interval":1}"#),
         (200,r#"{"access_token":"github-test"}"#),
         (200,r#"{"token":"copilot-test","expires_at":55,"endpoints":{"api":"https://api.enterprise.githubcopilot.com/"}}"#),
         (200,r#"{"token":"wrong","expires_at":600,"endpoints":{"api":"https://githubcopilot.com.evil.invalid"},"proxy-ep":"user@githubcopilot.com"}"#),
@@ -61,7 +61,7 @@ async fn copilot_exchanges_the_github_grant_privately_and_validates_the_api_orig
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn cancelled_device_logins_do_not_consume_the_next_grant() {
     for kind in ["github-copilot", "kimi-code"] {
         let page = if kind == "github-copilot" {
@@ -74,8 +74,15 @@ async fn cancelled_device_logins_do_not_consume_the_next_grant() {
         } else {
             r#"{"device_code":"device-private","user_code":"TEST-1234","verification_uri":"https://auth.kimi.com/start","interval":1}"#
         };
+        // This grant stays pending until the second prompt cancels it.
+        // Its first poll must never race the second authorization request.
+        let pending = if kind == "github-copilot" {
+            r#"{"device_code":"device-private","user_code":"TEST-1234","verification_uri":"https://github.com/login/device","interval":900}"#
+        } else {
+            r#"{"device_code":"device-private","user_code":"TEST-1234","verification_uri":"https://auth.kimi.com/start","interval":900}"#
+        };
         let mut replies = vec![
-            (200, code),
+            (200, pending),
             (200, code),
             (
                 400,

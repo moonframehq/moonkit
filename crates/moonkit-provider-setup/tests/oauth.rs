@@ -178,7 +178,7 @@ async fn loopback_listener_ignores_forgery_and_closes_after_the_valid_code() {
 
 const DEVICE: &str = r#"{"device_code":"private","user_code":"A+B","verification_uri":"https://auth.kimi.com/start","interval":1,"expires_in":600}"#;
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn kimi_polls_pending_and_slow_down_and_refreshes_with_device_headers() {
     let (base, requests) = fixture(vec![
         (200, DEVICE),
@@ -218,7 +218,7 @@ async fn kimi_polls_pending_and_slow_down_and_refreshes_with_device_headers() {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn cancellation_drops_pending_device_login_and_expiry_stops_polling() {
     let (base, requests) = fixture(vec![
         (200, DEVICE),
@@ -383,12 +383,18 @@ async fn stalled_refresh_has_a_deadline_and_can_be_revoked() {
     let tokens = expired(&base);
     for revoke in [true, false] {
         let cancel = CancellationToken::new();
+        // Keep virtual time frozen until the OS has delivered the request.
+        // Otherwise Tokio may advance to the client deadline before accept.
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        let guard = tokio::task::spawn_blocking(move || wait.blocking_recv());
         let stalled = async {
             let (socket, _) = listener.accept().await.unwrap();
             socket.readable().await.unwrap();
             if revoke {
                 cancel.cancel();
             }
+            release.send(()).unwrap();
+            guard.await.unwrap().unwrap();
             std::future::pending::<()>().await;
         };
         let outcome = tokio::select! {
