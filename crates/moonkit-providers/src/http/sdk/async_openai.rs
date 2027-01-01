@@ -138,6 +138,11 @@ impl LlmProvider for AsyncOpenAiProvider {
         crate::context_window_for_model(self.id())
     }
 
+    fn tool_mode(&self) -> Option<moonkit_llm::ToolMode> {
+        // The adapter cannot encode the history following a text tool call.
+        Some(moonkit_llm::ToolMode::Off)
+    }
+
     fn supports_vision(&self) -> bool {
         crate::ModelCapabilities::infer(self.id()).vision
     }

@@ -129,6 +129,36 @@ impl GenaiProvider {
         Ok(ChatRequest::new(out))
     }
 
+    fn completed(&self, body: &Value) -> bool {
+        use GenaiAdapter as A;
+        if !body["error"].is_null() {
+            return false;
+        }
+        match self.adapter {
+            A::Anthropic => matches!(
+                body["stop_reason"].as_str(),
+                Some("end_turn" | "stop_sequence")
+            ),
+            A::Cohere => matches!(
+                body["finish_reason"].as_str(),
+                Some("COMPLETE" | "complete")
+            ),
+            A::Gemini => body["candidates"][0]["finishReason"] == "STOP",
+            A::OpenAIResp => body["status"] == "completed" && body["incomplete_details"].is_null(),
+            A::OpenAI
+            | A::BigModel
+            | A::DeepSeek
+            | A::Fireworks
+            | A::Groq
+            | A::Mimo
+            | A::Nebius
+            | A::Ollama
+            | A::Together
+            | A::Xai
+            | A::Zai => body["choices"][0]["finish_reason"] == "stop",
+        }
+    }
+
     fn usage(&self, usage: &::genai::chat::Usage) -> Usage {
         let count = |tokens: Option<i32>| tokens.unwrap_or_default().max(0) as u32;
         let details = usage.prompt_tokens_details.as_ref();
@@ -211,6 +241,11 @@ impl LlmProvider for GenaiProvider {
         crate::context_window_for_model(self.id())
     }
 
+    fn tool_mode(&self) -> Option<moonkit_llm::ToolMode> {
+        // The adapter cannot encode the history following a text tool call.
+        Some(moonkit_llm::ToolMode::Off)
+    }
+
     fn supports_vision(&self) -> bool {
         crate::ModelCapabilities::infer(self.id()).vision
     }
@@ -221,10 +256,16 @@ impl LlmProvider for GenaiProvider {
         tools: &[Value],
     ) -> Result<CompletionResponse> {
         let request = self.request(messages, tools)?;
-        let response = private(self.client.exec_chat(self.id(), request, None))
+        let options = ChatOptions::default().with_capture_raw_body(true);
+        let response = private(self.client.exec_chat(self.id(), request, Some(&options)))
             .await
             .map_err(failure)?;
-        if !response.tool_calls().is_empty() {
+        if !response.tool_calls().is_empty()
+            || !response
+                .captured_raw_body
+                .as_ref()
+                .is_some_and(|body| self.completed(body))
+        {
             return Err(Error::DeliveryUnknown);
         }
         let text = response.texts().concat();

@@ -39,7 +39,11 @@ impl Pacing {
                     let Some(fallback) = backoff.next() else {
                         return Err(Error::RateLimited { retry_after });
                     };
-                    sleep(retry_after.unwrap_or(fallback).min(Duration::from_secs(30))).await;
+                    let delay = retry_after.unwrap_or(fallback);
+                    if delay > Duration::from_secs(30) {
+                        return Err(Error::RateLimited { retry_after });
+                    }
+                    sleep(delay).await;
                 },
                 result => return result,
             }

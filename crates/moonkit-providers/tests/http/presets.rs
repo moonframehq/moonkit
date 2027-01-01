@@ -200,3 +200,24 @@ async fn account_and_device_headers_require_matching_credentials() {
         ));
     }
 }
+
+#[tokio::test]
+async fn mistral_returns_long_cooldowns_without_retrying_early() {
+    let f = fixture(
+        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nConnection: close\r\n\r\n{}".into(),
+        String::new(),
+    )
+    .await;
+    let provider = f.endpoint.with_preset("mistral").model("fixture");
+    let result = timeout(
+        Duration::from_secs(5),
+        provider.complete(&[ChatMessage::user("hi")], &[]),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(result,Err(Error::RateLimited{retry_after:Some(delay)}) if delay==Duration::from_secs(120)),
+        "{result:?}"
+    );
+    f.request.await.unwrap();
+}

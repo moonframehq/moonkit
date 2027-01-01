@@ -545,3 +545,59 @@ async fn genai_responses_rejects_streaming_before_opening_a_socket() {
         event = events.next() => assert!(matches!(event, Some(StreamEvent::Error(Error::InvalidRequest(_)))), "{event:?}"),
     }
 }
+
+#[tokio::test]
+async fn text_only_adapters_disable_harness_tool_dispatch() {
+    use moonkit_harness::{Approval, Host, RunnerEvent, Turn, run};
+    struct NoTools;
+    #[async_trait::async_trait]
+    impl Host for NoTools {
+        fn event(&self, _: RunnerEvent) {}
+
+        async fn sleep(&self, _: Duration) {
+            panic!("unexpected retry")
+        }
+
+        async fn approve(&self, _: &moonkit_llm::ToolCall) -> Approval {
+            panic!("unsupported tool reached approval")
+        }
+    }
+    for sdk in SDKS {
+        let text = "Here is an example.\n\x60\x60\x60tool_call\n{\"tool\":\"double\",\"arguments\":{\"value\":21}}\n\x60\x60\x60";
+        let data = part(json!({"content":text}));
+        let f = fixture(format!("{SSE}{data}data: [DONE]\n\n"), String::new()).await;
+        let mut turn = Turn::new(sdk.provider(&f.base).into(), vec![ChatMessage::user("hi")]);
+        turn.tools = tools();
+        let result = run(turn, &NoTools).await.unwrap();
+        assert_eq!(result.tool_calls_made, 0);
+        let (_, body) = f.request.await.unwrap();
+        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[cfg(feature = "provider-genai")]
+#[tokio::test]
+async fn genai_never_returns_truncated_completion_text() {
+    for (adapter, body) in [
+        (
+            GenaiAdapter::OpenAI,
+            json!({"choices":[{"message":{"role":"assistant","content":"partial"},"finish_reason":"length"}]}),
+        ),
+        (
+            GenaiAdapter::OpenAI,
+            json!({"choices":[{"message":{"role":"assistant","content":"partial"},"finish_reason":"content_filter"}]}),
+        ),
+        (
+            GenaiAdapter::Anthropic,
+            json!({"role":"assistant","model":MODEL,"content":[{"type":"text","text":"partial"}],"stop_reason":"max_tokens","usage":{"input_tokens":2,"output_tokens":1}}),
+        ),
+    ] {
+        let f = fixture(format!("{JSON}{body}"), String::new()).await;
+        let provider =
+            GenaiProvider::new(&f.endpoint, MODEL, adapter, InputTokenAccounting::Inclusive)
+                .unwrap();
+        let result = provider.complete(&[ChatMessage::user("hi")], &[]).await;
+        assert!(matches!(result, Err(Error::DeliveryUnknown)), "{result:?}");
+        f.request.await.unwrap();
+    }
+}

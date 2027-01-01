@@ -145,7 +145,7 @@ The source references below are relative to Moltis `crates/providers/src`.
   the host. Only use `with_copilot_enterprise` to force enterprise framing
   for a separately approved proxy.
 - Mistral allows two rate-limit retries before accepting a stream, with a
-  maximum wait of 30 seconds each. The transport never switches accounts
+  maximum wait of 30 seconds each. Longer server cooldowns go directly to the host. The transport never switches accounts
   or replays a partially received generation. Hosts must apply the same
   restriction to runner retries, tool effects and model fallback.
 - Moonkit distinguishes a failed connection before sending (`NotSent`)
