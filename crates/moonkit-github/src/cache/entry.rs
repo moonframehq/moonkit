@@ -4,7 +4,8 @@ use {
     super::{Claim, Invalidation, LEASE_MS, Origin, RETAIN_MS},
     crate::{
         Checks, Error, Field, Key, Report, Result, Sample, Snapshot, State, UnixMillis,
-        fleet::Requirement, model::CLOCK_SKEW_MS,
+        fleet::Requirement,
+        model::{CLOCK_SKEW_MS, Update},
     },
     serde::{Deserialize, Serialize},
     std::sync::Arc,
@@ -155,9 +156,13 @@ impl Entry {
 
     pub(super) fn active(&self, now: UnixMillis) -> Option<&Claim> {
         self.claim.as_ref().filter(|claim| {
-            // Earlier files omitted the issue time. A future expiry alone
-            // must never keep a reader waiting longer than a lease.
-            (1..=LEASE_MS).contains(&claim.expires.0.saturating_sub(now.0))
+            // Readers may sample time before acquiring the store lock. Only
+            // allow skew for claims whose full lifetime was validated.
+            claim.expires > now
+                && match claim.issued {
+                    Some(issued) => issued.0 <= now.0.saturating_add(CLOCK_SKEW_MS),
+                    None => claim.expires.0.saturating_sub(now.0) <= LEASE_MS,
+                }
         })
     }
 
@@ -212,19 +217,22 @@ impl Entry {
 
         // A newer upstream revision wins even if its request started
         // earlier. Expiry must never reopen a confirmed merge.
-        let mut replace_summary = true;
-        if let Some(current) = self.stamp() {
-            if current.updated_at > report.summary.updated_at
-                || (current.state == State::Merged && report.summary.state != State::Merged)
+        let replace_summary = if let Some(current) = self.stamp() {
+            match report
+                .summary
+                .update_against(current.updated_at, current.state)
             {
-                return None;
+                Update::Reject => return None,
+                Update::Replace => true,
+                Update::Tied => {
+                    at > current.observed
+                        || (at == current.observed
+                            && matches!(self.invalidated, Some(Invalidation::Pending(_))))
+                },
             }
-            replace_summary = report.summary.updated_at > current.updated_at
-                || (report.summary.state == State::Merged && current.state != State::Merged)
-                || at > current.observed
-                || (at == current.observed
-                    && matches!(self.invalidated, Some(Invalidation::Pending(_))));
-        }
+        } else {
+            true
+        };
         let previous = self
             .available(now)
             .filter(|old| old.summary.value.revision() == report.summary.revision());

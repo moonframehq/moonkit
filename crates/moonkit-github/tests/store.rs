@@ -56,6 +56,12 @@ fn claim(cache: &mut Cache, at: UnixMillis) -> Result<Lease> {
 fn contract(store: &impl Store<Error = Error>) -> Result<()> {
     let lease = store.transaction(|c| claim(c, NOW))?;
     store.transaction(|c| {
+        // A reader can sample the time before waiting on the previous writer.
+        let earlier = UnixMillis(NOW.0 - 1);
+        assert_eq!(
+            c.begin(&key(), API, &[], earlier, earlier)?,
+            Refresh::InFlight(lease.expires())
+        );
         assert_eq!(
             c.begin(&key(), API, &[], NOW, NOW)?,
             Refresh::InFlight(lease.expires())
@@ -131,6 +137,22 @@ fn concurrent<S: Store<Error = Error> + Sync>(stores: [&S; 3]) {
             2
         );
     });
+}
+
+#[test]
+fn clock_skew_protection_has_a_finite_bound_after_reload() -> Result<()> {
+    let mut cache = Cache::default();
+    let issued = UnixMillis(NOW.0 + 300_000);
+    let lease = claim(&mut cache, issued)?;
+    let mut cache = Cache::decode(&cache.encode()?)?;
+    assert_eq!(
+        cache.begin(&key(), API, &[], NOW, NOW)?,
+        Refresh::InFlight(lease.expires())
+    );
+    let replacement = claim(&mut cache, UnixMillis(NOW.0 - 1))?;
+    assert!(!cache.finish(&lease, report(issued), issued)?);
+    assert!(cache.finish(&replacement, report(NOW), NOW)?);
+    Ok(())
 }
 
 #[test]

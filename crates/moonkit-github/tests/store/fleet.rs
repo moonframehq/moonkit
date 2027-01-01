@@ -163,6 +163,78 @@ fn an_owner_cannot_satisfy_a_forwarded_miss_with_checks_from_an_older_head() -> 
 }
 
 #[test]
+fn queued_misses_share_a_refresh_that_discovers_a_new_revision() -> Result<()> {
+    use moonkit_github::{Request, Route};
+    let mut reader = Cache::default();
+    let mut owner = Cache::default();
+    reader.observe(badge(NOW), NOW)?;
+    let read = Request {
+        key: key(),
+        resource: API,
+        fields: vec![Field::CompleteChecks],
+        since: NOW,
+    };
+    let Route::Forward { request, .. } = read.route(&mut reader, NEXT, &2, [1])? else {
+        return Err(Error::Invalid("expected forwarding"));
+    };
+    let Route::Local(Refresh::Fetch(lease)) = request.route(&mut owner, NEXT, &1, [2])? else {
+        return Err(Error::Invalid("expected owner read"));
+    };
+    let mut updated = report(NEXT);
+    updated.summary.head_oid = "def".into();
+    updated.summary.updated_at = NEXT;
+    assert!(owner.finish(&lease, updated.clone(), NEXT)?);
+    // A second copy reaches the owner before the reader receives the first reply.
+    assert_eq!(
+        request.route(&mut owner, NEXT, &1, [2])?,
+        Route::Local(Refresh::Fresh)
+    );
+    assert!(reader.observe(updated, NEXT)?);
+    assert_eq!(
+        read.route(&mut reader, NEXT, &2, [1])?,
+        Route::Local(Refresh::Fresh)
+    );
+    Ok(())
+}
+
+#[test]
+fn forwarded_hits_accept_a_confirmed_merge_but_never_reopen_one() -> Result<()> {
+    use moonkit_github::{Request, Route};
+    let read = Request {
+        key: key(),
+        resource: API,
+        fields: vec![Field::Review],
+        since: NOW,
+    };
+    for (known, incoming, updated_at) in [
+        (State::Open, State::Merged, NOW),
+        (State::Merged, State::Open, NEXT),
+    ] {
+        let mut reader = Cache::default();
+        let mut owner = Cache::default();
+        let mut prior = badge(NOW);
+        prior.summary.state = known;
+        reader.observe(prior, NOW)?;
+        let mut reply = report(NEXT);
+        reply.summary.state = incoming;
+        reply.summary.updated_at = updated_at;
+        owner.observe(reply.clone(), NEXT)?;
+        let Route::Forward { request, .. } = read.route(&mut reader, NEXT, &2, [1])? else {
+            return Err(Error::Invalid("expected forwarding"));
+        };
+        let decision = request.route(&mut owner, NEXT, &1, [2])?;
+        if incoming == State::Merged {
+            assert_eq!(decision, Route::Local(Refresh::Fresh));
+            assert!(reader.observe(reply, NEXT)?);
+        } else {
+            assert!(matches!(decision, Route::Local(Refresh::Fetch(_))));
+            assert!(!reader.observe(reply, NEXT)?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn old_wire_requests_remain_readable_and_partial_checks_set_a_forwarding_floor() -> Result<()> {
     use moonkit_github::{ForwardedRequest, Request, Route};
     let read = Request {

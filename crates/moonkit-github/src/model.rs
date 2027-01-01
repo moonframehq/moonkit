@@ -169,7 +169,25 @@ pub struct Report {
 // difference against receipt, not request start (a PR can change in flight).
 pub(crate) const CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
 
+/// Whether the upstream state alone settles a comparison, before considering
+/// request times or combining fields from the same revision.
+pub(crate) enum Update {
+    Reject,
+    Tied,
+    Replace,
+}
+
 impl Summary {
+    pub(crate) fn update_against(&self, updated_at: UnixMillis, state: State) -> Update {
+        if self.updated_at < updated_at || (state == State::Merged && self.state != State::Merged) {
+            return Update::Reject;
+        }
+        if self.updated_at > updated_at || (self.state == State::Merged && state != State::Merged) {
+            return Update::Replace;
+        }
+        Update::Tied
+    }
+
     pub(crate) fn revision(&self) -> (&str, &str, UnixMillis, State) {
         (
             &self.head_oid,

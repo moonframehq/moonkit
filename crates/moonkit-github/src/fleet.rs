@@ -2,7 +2,9 @@
 //! authentication belong to the app.
 
 use {
-    crate::{Cache, Field, Key, Refresh, Resource, Result, State, Summary, UnixMillis},
+    crate::{
+        Cache, Field, Key, Refresh, Resource, Result, State, Summary, UnixMillis, model::Update,
+    },
     serde::{Deserialize, Serialize},
 };
 
@@ -51,7 +53,11 @@ impl Requirement {
                 base_branch,
                 updated_at,
                 state,
-            } => summary.revision() == (head_oid, base_branch, *updated_at, *state),
+            } => match summary.update_against(*updated_at, *state) {
+                Update::Reject => false,
+                Update::Replace => true,
+                Update::Tied => summary.revision() == (head_oid, base_branch, *updated_at, *state),
+            },
         }
     }
 }

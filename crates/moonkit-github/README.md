@@ -69,8 +69,9 @@ the read. The lowest rank handles a miss. On `Route::Forward { owner, request }`
 send the entire `ForwardedRequest` to the owner. `request.read` holds the
 original `Request` with a cutoff that excludes observations at or before the
 reader's last webhook. Call `ForwardedRequest::route` inside the owner's
-transaction. It checks the reader's known revision before returning a cache
-hit. Incompatible hits still respect existing leases and pauses. Older wire
+transaction. The owner can reuse a result for the same revision or one that
+supersedes it, including a newly confirmed merge. An incompatible result
+still respects existing leases and pauses. Older wire
 requests decode without a revision requirement. Upgrade both ends to enforce it.
 
 If the cutoff is still in the future,
@@ -105,7 +106,9 @@ built-in stores.
 
 Each claim has a random identifier and a generation, both saved across
 reopens. A lease cannot complete another store's independent claim. A claim
-expires in 30 seconds. The cache holds at most 512 PRs, evicting
+expires 30 seconds after issue. A reader whose clock is up to five minutes
+behind a validated issue time still honors that lease until its expiry.
+The cache holds at most 512 PRs, evicting
 the oldest observations under pressure, and hides summaries after 24 hours.
 When only the byte limit is reached, the entry keeps the update time, state
 and request start so a delayed read cannot undo a merge.
