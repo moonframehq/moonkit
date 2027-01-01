@@ -1,0 +1,46 @@
+[package]
+name = "moonkit-provider-setup"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+default = []
+local-models = [
+    "dep:async-trait", "dep:cap-fs-ext", "dep:cap-std", "dep:futures-util",
+    "dep:rand", "dep:reqwest", "dep:tokio", "dep:tokio-util", "tokio/fs", "tokio/rt",
+]
+network = [
+    "dep:futures-util", "dep:rand", "dep:reqwest",
+    "dep:sha2", "dep:tokio", "dep:tokio-util", "moonkit-providers/http",
+]
+
+[dependencies]
+async-trait = { workspace = true, optional = true }
+base64 = "0.22"
+cap-fs-ext = { workspace = true, optional = true }
+cap-std = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+moonkit-llm.workspace = true
+moonkit-providers.workspace = true
+rand = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true, features = ["form", "json", "rustls"] }
+secrecy = { features = ["serde"], version = "0.8" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = { version = "0.10", optional = true }
+thiserror.workspace = true
+tokio = { workspace = true, optional = true, features = ["io-util", "macros", "net", "sync", "time"] }
+tokio-util = { workspace = true, optional = true }
+url.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+
+[lints]
+workspace = true

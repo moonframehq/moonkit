@@ -1,0 +1,55 @@
+[package]
+description = "Local GGUF and Apple Silicon MLX inference for Moonkit"
+edition.workspace = true
+license.workspace = true
+name = "moonkit-local"
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+gguf = [
+    "dep:async-stream",
+    "dep:async-trait",
+    "dep:encoding_rs",
+    "dep:futures-util",
+    "dep:llama-cpp-2",
+    "dep:llama-cpp-sys-2",
+    "dep:tokio",
+]
+lifecycle = ["moonkit-provider-setup/local-models", "dep:sysinfo", "dep:async-trait", "dep:tokio"]
+mlx = [
+    "dep:async-stream",
+    "dep:async-trait",
+    "dep:futures-util",
+    "dep:tokio",
+    "tokio/io-util",
+    "tokio/process",
+    "tokio/time",
+]
+
+[dependencies]
+async-stream = { workspace = true, optional = true }
+async-trait = { workspace = true, optional = true }
+encoding_rs = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+llama-cpp-2 = { workspace = true, optional = true }
+# Keep the native ABI in step with the safe wrapper in downstream workspaces.
+llama-cpp-sys-2 = { workspace = true, optional = true }
+moonkit-llm.workspace = true
+moonkit-provider-setup.workspace = true
+moonkit-providers.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysinfo = { workspace = true, optional = true }
+thiserror.workspace = true
+tokio = { workspace = true, optional = true, features = ["rt", "sync", "macros"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time"] }

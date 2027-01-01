@@ -1,0 +1,21 @@
+[package]
+description            = "Runtime-independent chat messages, completion streams and provider contracts"
+edition.workspace      = true
+license.workspace      = true
+name                   = "moonkit-llm"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-stream.workspace  = true
+async-trait.workspace   = true
+futures-util.workspace  = true
+secrecy = { features = ["serde"], version = "0.8" }
+serde.workspace         = true
+serde_json.workspace    = true
+thiserror.workspace     = true

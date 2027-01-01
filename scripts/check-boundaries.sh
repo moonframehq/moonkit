@@ -16,7 +16,8 @@ runtime_and_storage='tokio|async-std|smol|rusqlite|libsqlite3-sys|sqlx|reqwest'
 
 check() {
   local crate=$1 banned=$2 tree found
-  tree=$(cargo tree --locked --package "$crate" --edges normal,build --all-features "${targets[@]}" --prefix none --format '{p}')
+  shift 2
+  tree=$(cargo tree --locked --package "$crate" --edges normal,build "$@" "${targets[@]}" --prefix none --format '{p}')
   found=$(grep -E "^($banned)([ _-]|$)" <<<"$tree" || true)
   if [ -n "$found" ]; then
     printf '%s must not depend on:\n%s\n' "$crate" "$found" >&2
@@ -24,10 +25,37 @@ check() {
   fi
 }
 
-for manifest in crates/*/Cargo.toml; do
-  check "$(basename "$(dirname "$manifest")")" "$apps_and_ui"
-done
-for crate in moonkit-agent-talk moonkit-agents moonkit-daytona moonkit-exec moonkit-host moonkit-luau moonkit-machine moonkit-memory moonkit-oauth moonkit-page moonkit-schedule moonkit-time moonkit-tokens moonkit-voice moonkit-workflow; do
-  check "$crate" "$runtime_and_storage"
+# Pass package names to check just those boundaries during development.
+if (( $# == 0 )); then
+  for manifest in crates/*/Cargo.toml; do
+    set -- "$@" "$(basename "$(dirname "$manifest")")"
+  done
+fi
+for crate in "$@"; do
+  banned=$apps_and_ui
+  case $crate in
+    moonkit-llm|moonkit-harness)
+      banned+="|$runtime_and_storage|hyper|ureq|moonkit-providers|moonkit-provider-setup"
+      ;;
+    moonkit-local)
+      check "$crate" "$runtime_and_storage|hyper|ureq|llama-cpp-2|llama-cpp-sys-2|sysinfo"
+      ;;
+    moonkit-providers)
+      check "$crate" "$runtime_and_storage|hyper|ureq|async-openai|genai"
+      check "$crate" 'async-openai|genai' --features websocket
+      check "$crate" 'async-openai' --features provider-genai
+      check "$crate" 'genai' --features provider-async-openai
+      # Only async-openai wire types are needed. Its API feature would
+      # reintroduce internal POST retries and a reconnecting SSE client.
+      banned+='|backoff|reqwest-eventsource'
+      ;;
+    moonkit-provider-setup)
+      check "$crate" "$runtime_and_storage|hyper|ureq"
+      ;;
+    moonkit-agent-talk|moonkit-agents|moonkit-daytona|moonkit-exec|moonkit-host|moonkit-luau|moonkit-machine|moonkit-memory|moonkit-oauth|moonkit-page|moonkit-schedule|moonkit-time|moonkit-tokens|moonkit-voice|moonkit-workflow)
+      banned+="|$runtime_and_storage"
+      ;;
+  esac
+  check "$crate" "$banned" --all-features
 done
 echo "Boundaries hold."
