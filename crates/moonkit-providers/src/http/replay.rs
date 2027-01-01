@@ -53,7 +53,7 @@ impl Endpoint {
             | Backend::NearAi
             | Backend::Ollama => {},
         }
-        format!("{:x}", hash.finalize())
+        crate::openai_compat::hex_digest(&hash.finalize())
     }
 }
 

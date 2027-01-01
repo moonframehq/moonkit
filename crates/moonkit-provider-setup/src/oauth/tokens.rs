@@ -3,7 +3,7 @@ use {
         Engine,
         engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     },
-    secrecy::{ExposeSecret, Secret},
+    secrecy08::{ExposeSecret, Secret},
     serde::{Deserialize, Serialize, Serializer},
     url::Url,
 };

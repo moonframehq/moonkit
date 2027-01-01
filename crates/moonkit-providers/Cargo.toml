@@ -16,7 +16,7 @@ http = [
     "dep:json_schema_ast",
     "dep:reqwest",
     "dep:schemars",
-    "dep:secrecy",
+    "dep:secrecy08",
     "dep:sha2",
     "dep:tokio",
 ]
@@ -34,10 +34,10 @@ json_schema_ast = { workspace = true, optional = true }
 moonkit-llm.workspace = true
 reqwest = { workspace = true, optional = true, features = ["json", "rustls", "stream"] }
 schemars = { workspace = true, optional = true }
-secrecy = { features = ["serde"], version = "0.8", optional = true }
+secrecy08 = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-sha2 = { version = "0.10", optional = true }
+sha2 = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, optional = true, features = ["sync", "time"] }
 tokio-tungstenite = { workspace = true, optional = true }

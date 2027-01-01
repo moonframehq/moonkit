@@ -61,6 +61,28 @@ fn check_request(header: &str, body: &Value) {
     assert_eq!(body["model"], MODEL);
 }
 #[tokio::test]
+async fn sdk_chat_accepts_a_leading_utf8_bom() {
+    for sdk in SDKS {
+        let first = part(json!({"content":"ok"}));
+        let f = fixture(
+            format!("{SSE}\u{feff}{first}data: [DONE]\n\n"),
+            String::new(),
+        )
+        .await;
+        let model = sdk.provider(&f.base);
+        let events = model
+            .stream(vec![ChatMessage::user("hello")])
+            .collect::<Vec<_>>()
+            .await;
+        assert!(
+            matches!(events.as_slice(), [StreamEvent::Delta(text), StreamEvent::Done(_)] if text == "ok"),
+            "{sdk:?} {events:?}"
+        );
+        f.request.await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn sdk_first_delta_unlocks_reasoning_and_cache_aware_usage() {
     for sdk in SDKS {
         let first = part(json!({"content":"Checking "}));

@@ -19,7 +19,7 @@ use {
         ChatMessage, CompletionResponse, ContentPart, Error, EventStream, InputTokenAccounting,
         LlmProvider, Result, StreamEvent, Usage, UserContent,
     },
-    secrecy::ExposeSecret,
+    secrecy08::ExposeSecret,
     serde_json::Value,
 };
 

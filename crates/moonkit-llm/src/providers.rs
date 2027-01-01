@@ -1,5 +1,5 @@
 use {
-    secrecy::Secret,
+    secrecy08::Secret,
     serde::{Deserialize, Serialize},
     std::collections::HashMap,
 };

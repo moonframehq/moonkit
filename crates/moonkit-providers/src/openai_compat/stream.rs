@@ -520,18 +520,23 @@ pub fn split_responses_instructions_and_input_for_model(
 /// - free of raw internal session keys (channel IDs, usernames, phone numbers).
 #[must_use]
 pub fn derive_prompt_cache_key(session_key: &str) -> Option<String> {
-    use {sha2::Digest as _, std::fmt::Write as _};
+    use sha2::Digest as _;
 
     let trimmed = session_key.trim();
     if trimmed.is_empty() {
         return None;
     }
     let digest = sha2::Sha256::digest(trimmed.as_bytes());
-    let mut out = String::with_capacity(64);
+    Some(hex_digest(&digest))
+}
+
+pub(crate) fn hex_digest(digest: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(digest.len() * 2);
     for byte in digest {
         let _ = write!(&mut out, "{byte:02x}");
     }
-    Some(out)
+    out
 }
 
 /// Resolve the output index from a Responses API event.

@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use {
     moonkit_llm::OAuthProviderConfig,
     reqwest::{Client, ClientBuilder, RequestBuilder, StatusCode, redirect::Policy},
-    secrecy::ExposeSecret,
+    secrecy08::ExposeSecret,
     serde::{Deserialize, Serialize, de::DeserializeOwned},
     tokio::time::timeout,
     url::Url,

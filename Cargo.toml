@@ -32,7 +32,7 @@ async-stream          = "0.3"
 async-trait           = "0.1"
 base64                = "0.23"
 cap-fs-ext            = "4"
-cap-std               = "4"
+cap-std               = "4.0.3"
 chrono                = { default-features = false, features = ["std"], version = "0.4" }
 chrono-tz             = "0.10"
 # Same minor version as Moltis: it decides which day a saved job runs.
@@ -57,6 +57,7 @@ reqwest               = { default-features = false, features = ["json", "rustls"
 rusqlite              = { features = ["bundled"], version = "0.41" }
 schemars              = "1.2"
 secrecy               = { features = ["serde"], version = "0.10" }
+secrecy08             = { package = "secrecy", features = ["serde"], version = "0.8" }
 serde                 = { features = ["derive"], version = "1" }
 serde_json            = "1"
 sha2                  = "0.11"

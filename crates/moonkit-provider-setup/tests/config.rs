@@ -2,7 +2,7 @@
 use {
     moonkit_llm::{ProviderEntry, ProvidersConfig},
     moonkit_provider_setup::*,
-    secrecy::{ExposeSecret, Secret},
+    secrecy08::{ExposeSecret, Secret},
     std::collections::HashMap,
 };
 

@@ -15,7 +15,7 @@ workspace = true
 async-stream.workspace  = true
 async-trait.workspace   = true
 futures-util.workspace  = true
-secrecy = { features = ["serde"], version = "0.8" }
+secrecy08.workspace = true
 serde.workspace         = true
 serde_json.workspace    = true
 thiserror.workspace     = true

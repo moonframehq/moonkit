@@ -7,7 +7,7 @@ use {
         Client, ClientBuilder, Method, RequestBuilder, Url,
         header::{AUTHORIZATION, HeaderValue},
     },
-    secrecy::{ExposeSecret, Secret},
+    secrecy08::{ExposeSecret, Secret},
 };
 
 use {

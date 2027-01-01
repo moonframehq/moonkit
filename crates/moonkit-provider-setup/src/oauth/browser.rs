@@ -5,7 +5,7 @@ use std::{
 
 use {
     base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD},
-    secrecy::{ExposeSecret, Secret},
+    secrecy08::{ExposeSecret, Secret},
     sha2::{Digest, Sha256},
     tokio::{
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},

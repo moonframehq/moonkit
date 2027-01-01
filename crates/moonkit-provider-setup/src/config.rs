@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use {
     moonkit_llm::{ProviderEntry, ProvidersConfig},
     moonkit_providers::raw_model_id,
-    secrecy::{ExposeSecret, Secret},
+    secrecy08::{ExposeSecret, Secret},
     serde::{Deserialize, Deserializer},
     url::Url,
 };

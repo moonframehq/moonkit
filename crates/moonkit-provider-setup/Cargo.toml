@@ -20,7 +20,7 @@ network = [
 
 [dependencies]
 async-trait = { workspace = true, optional = true }
-base64 = "0.22"
+base64.workspace = true
 cap-fs-ext = { workspace = true, optional = true }
 cap-std = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
@@ -28,10 +28,10 @@ moonkit-llm.workspace = true
 moonkit-providers.workspace = true
 rand = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true, features = ["form", "json", "rustls"] }
-secrecy = { features = ["serde"], version = "0.8" }
+secrecy08.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2 = { version = "0.10", optional = true }
+sha2 = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, optional = true, features = ["io-util", "macros", "net", "sync", "time"] }
 tokio-util = { workspace = true, optional = true }
