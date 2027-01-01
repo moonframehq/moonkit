@@ -312,13 +312,33 @@ Disconnect the desktop during a write, reconnect from a second desktop and
 verify a single change on the worker and no change to the same path on the
 host. Repeat with the worker disconnected to exercise the unknown outcome.
 
+## Shared model harness
+
+Sheprd and Moonframe Simple plan to run the same built-in agent through
+Sheprd's ACP worker. Extract the model API from
+[Moltis](https://github.com/moltis-org/moltis/tree/81e2eba28661a55541b0d40347fa0e8a05a15a70/crates)
+in stages. Keep coding agent identity in `moonkit-agents`. A model choice
+belongs to a provider instance within the selected host profile.
+
+1. Keep messages, usage, model settings, attempts and pull-based streams in
+   `moonkit-llm`. Neither it nor `moonkit-harness` requires an async runtime.
+2. Put wire formats, catalogs and discovery in `moonkit-providers`. Keep
+   setup and sign-in in `moonkit-provider-setup`. Enable network access
+   explicitly with `http` and `network` respectively.
+3. Pass resolved models to `moonkit-harness`. Hosts enforce tool permissions
+   and provide the runtime, account storage, network policy and history.
+   Carry private continuation metadata across turns and session reloads.
+4. Compare against Moltis with offline fixtures before retiring existing
+   paths. Verify the first visible delta while the server withholds the
+   rest, with and without tools. Exercise cancellation, partial streams,
+   retries and usage in each consumer before enabling the agent by default.
+
 ## What stays in the apps
 
 - **Where memories are kept.** Sheprd keeps notes per repository, Moonframe
   per person, and Moltis indexes documents. Their search and safety rules are
   in `moonkit-memory`; their databases and approval rules stay.
 - **Projects, skills and accounts.** Each is shaped by its own app.
-- **Moltis's model providers.** Only Moltis runs models itself.
 - **Transports and services.** Each app owns its connections, runtime,
   installation and update policy. Sheprd runs its relay service. Moltis
   runs its node gateway. Simple would own its headless chat host and worker

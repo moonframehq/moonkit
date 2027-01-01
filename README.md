@@ -13,12 +13,17 @@ Moonframe to use them.
 | [`moonkit-daytona`](crates/moonkit-daytona) | Daytona sandbox requests, replies and readiness for blocking and async clients |
 | [`moonkit-exec`](crates/moonkit-exec) | Remote commands for paired nodes and Simple Worker, with argument, environment and timeout checks and replies |
 | [`moonkit-github`](crates/moonkit-github) | Pull request status, checks, reviews, descriptions, refresh claims and rate limits, with memory, JSON and SQLite stores |
+| [`moonkit-harness`](crates/moonkit-harness) | Streaming turns, with tool execution, permissions and cancellation supplied by the host |
 | [`moonkit-host`](crates/moonkit-host) | Finding installed programs for desktop apps, services and SSH sessions using each caller's search order |
+| [`moonkit-llm`](crates/moonkit-llm) | Runtime-free model requests, incremental replies, tool calls, token accounting and provider settings |
+| [`moonkit-local`](crates/moonkit-local) | Local prompt formatting, with optional GGUF and Apple Silicon MLX inference and shared model lifecycle |
 | [`moonkit-luau`](crates/moonkit-luau) | The sandboxed Luau state scripts run in: safe libraries, memory and instruction limits, frozen globals |
 | [`moonkit-machine`](crates/moonkit-machine) | Talking to a virtual machine's guest agent, from checking permissions to running commands and sharing its screen |
 | [`moonkit-memory`](crates/moonkit-memory) | Finding notes again by word, by meaning or both, and which text is safe to keep and show to an agent |
 | [`moonkit-oauth`](crates/moonkit-oauth) | Signing in through the user's browser: PKCE, the loopback callback, server discovery, and token requests and replies |
 | [`moonkit-page`](crates/moonkit-page) | A web page a person and an agent share: reading it as numbered elements, acting on them, and notes on it, for any web engine |
+| [`moonkit-provider-setup`](crates/moonkit-provider-setup) | Provider catalog and settings, with optional network access for sign-in and model checks |
+| [`moonkit-providers`](crates/moonkit-providers) | Model catalogs and capabilities, with optional HTTP clients for model discovery and inference |
 | [`moonkit-schedule`](crates/moonkit-schedule) | When jobs run: triggers, next-run times, job states, and blocking and async `Store` traits |
 | [`moonkit-sqlite`](crates/moonkit-sqlite) | Retry timing and checkpoint results for SQLite write-ahead logs, with optional WAL setup and checkpoint operations |
 | [`moonkit-time`](crates/moonkit-time) | The time type the other crates share and export again |
