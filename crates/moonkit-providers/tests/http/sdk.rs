@@ -489,3 +489,59 @@ async fn genai_chat_keeps_sdk_request_rules_and_the_finishing_delta() {
         }
     }
 }
+
+#[cfg(feature = "provider-genai")]
+#[tokio::test]
+async fn genai_native_json_streams_reject_bom_prefixed_sse_without_panicking() {
+    // Neither native protocol speaks SSE. A misconfigured endpoint can still
+    // send the exact prefix that triggers RUSTSEC-2026-0733 in an SSE reader.
+    for adapter in [GenaiAdapter::Cohere, GenaiAdapter::Gemini] {
+        let f = fixture(format!("{SSE}\u{feff}data: [DONE]\n\n"), String::new()).await;
+        let provider = GenaiProvider::new(
+            &f.endpoint,
+            "fixture",
+            adapter,
+            InputTokenAccounting::Inclusive,
+        )
+        .unwrap();
+        let events = timeout(
+            Duration::from_secs(5),
+            provider
+                .stream(vec![ChatMessage::user("hello")])
+                .collect::<Vec<_>>(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(events.as_slice(), [StreamEvent::Error(
+                Error::DeliveryUnknown
+            )]),
+            "{adapter:?} {events:?}"
+        );
+        timeout(Duration::from_secs(5), f.request)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[cfg(feature = "provider-genai")]
+#[tokio::test]
+async fn genai_responses_rejects_streaming_before_opening_a_socket() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let endpoint = Endpoint::new("alias", &base, Some("fixture")).unwrap();
+    let provider = GenaiProvider::new(
+        &endpoint,
+        "fixture",
+        GenaiAdapter::OpenAIResp,
+        InputTokenAccounting::Inclusive,
+    )
+    .unwrap();
+    let mut events = provider.stream(vec![ChatMessage::user("hello")]);
+    tokio::select! {
+        biased;
+        _ = listener.accept() => panic!("unsupported stream contacted the endpoint"),
+        event = events.next() => assert!(matches!(event, Some(StreamEvent::Error(Error::InvalidRequest(_)))), "{event:?}"),
+    }
+}
