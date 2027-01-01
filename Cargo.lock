@@ -1809,6 +1809,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "moonkit-github"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "getrandom 0.4.4",
+ "moonkit-time",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "moonkit-harness"
 version = "0.1.0"
 dependencies = [

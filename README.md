@@ -12,6 +12,7 @@ Moonframe to use them.
 | [`moonkit-agents`](crates/moonkit-agents) | Coding agent selection, names, aliases, launch and sign-in commands, and pinned install recipes for each platform |
 | [`moonkit-daytona`](crates/moonkit-daytona) | Daytona sandbox requests, replies and readiness for blocking and async clients |
 | [`moonkit-exec`](crates/moonkit-exec) | Remote commands for paired nodes and Simple Worker, with argument, environment and timeout checks and replies |
+| [`moonkit-github`](crates/moonkit-github) | Pull request status, checks, reviews, descriptions, refresh claims and rate limits, with memory, JSON and SQLite stores |
 | [`moonkit-harness`](crates/moonkit-harness) | Streaming turns, with tool execution, permissions and cancellation supplied by the host |
 | [`moonkit-host`](crates/moonkit-host) | Finding installed programs for desktop apps, services and SSH sessions using each caller's search order |
 | [`moonkit-llm`](crates/moonkit-llm) | Runtime-free model requests, incremental replies, tool calls, token accounting and provider settings |
