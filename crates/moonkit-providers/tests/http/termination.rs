@@ -371,3 +371,43 @@ async fn malformed_or_unfinished_status_never_commits_buffered_tool_arguments() 
         "{events:?}"
     );
 }
+
+#[tokio::test]
+async fn terminal_output_must_confirm_each_announced_call_once() {
+    let a = item("a", "{}");
+    let b = item("b", "{}");
+    let start = event(json!({"type":"response.output_item.added","output_index":0,"item":a}))
+        + &event(json!({"type":"response.output_item.added","output_index":4,"item":b}));
+    for output in [
+        json!([]),
+        json!([a]),
+        json!([a, a]),
+        json!([a, b, b]),
+        json!([a,b,{"type":"message","id":"item_b"}]),
+        json!([a,{"type":"function_call","id":"item_b","call_id":123}]),
+        json!([{"type":"message","content":[]},b]),
+        json!([{"type":"function_call","arguments":"{}"},b]),
+        json!([{"type":"function_call","call_id":"a","id":"item_b"},b]),
+    ] {
+        let body = start.clone()
+            + &event(json!({"type":"response.completed","response":{"output":output}}));
+        assert_interrupted(&collect(Protocol::Responses, body).await);
+    }
+    let replaced = start.clone()
+        + &event(
+            json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[]}}),
+        )
+        + &event(json!({"type":"response.completed"}));
+    assert_interrupted(&collect(Protocol::Responses, replaced).await);
+    let body = start + &event(json!({"type":"response.completed","output":[b,a]}));
+    let events = collect(Protocol::Responses, body).await;
+    assert!(
+        matches!(events.as_slice(), [
+            ..,
+            StreamEvent::ToolCallComplete { index: 0 },
+            StreamEvent::ToolCallComplete { index: 4 },
+            StreamEvent::Done(_)
+        ]),
+        "{events:?}"
+    );
+}

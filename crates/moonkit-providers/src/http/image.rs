@@ -117,8 +117,14 @@ fn append_image(item: &mut Value, format: &str, images: &mut Vec<GeneratedImage>
     if item["type"] != "image_generation_call" {
         return Ok(());
     }
+    if (!item["status"].is_null() && item["status"] != "completed")
+        || !item["error"].is_null()
+        || !item["incomplete_details"].is_null()
+    {
+        return Err(Error::Protocol("unfinished image generation".into()));
+    }
     let Some(Value::String(data)) = item.get_mut("result") else {
-        return Ok(());
+        return Err(Error::Protocol("missing image data".into()));
     };
     if !valid_base64(data) {
         return Err(Error::Protocol("invalid image data".into()));
@@ -184,16 +190,25 @@ impl Endpoint {
                 }
                 let mut event: Value = serde_json::from_str(&data)
                     .map_err(|_| Error::Protocol("invalid image event".into()))?;
+                if !event["error"].is_null() || !event["incomplete_details"].is_null() {
+                    return Err(transport::remote_error(&event)
+                        .unwrap_or_else(|| Error::Protocol("image request failed".into())));
+                }
                 match event["type"].as_str() {
                     Some("response.output_item.done") => {
                         append_image(&mut event["item"], &request.output_format, &mut images)?;
                     },
                     Some("response.completed") => {
-                        if images.is_empty()
-                            && let Some(output) = event
-                                .pointer_mut("/response/output")
-                                .and_then(Value::as_array_mut)
+                        let snapshot = if event.get("response").is_some() {
+                            &mut event["response"]
+                        } else {
+                            &mut event
+                        };
+                        super::sse::validate_completed(snapshot)?;
+                        if let Some(output) =
+                            snapshot.get_mut("output").and_then(Value::as_array_mut)
                         {
+                            images.clear();
                             for item in output {
                                 append_image(item, &request.output_format, &mut images)?;
                             }
@@ -206,7 +221,9 @@ impl Endpoint {
                             images,
                         });
                     },
-                    Some("error" | "response.failed" | "response.incomplete") => {
+                    Some(
+                        "error" | "response.failed" | "response.incomplete" | "response.cancelled",
+                    ) => {
                         return Err(transport::remote_error(&event)
                             .unwrap_or_else(|| Error::Protocol("image request failed".into())));
                     },

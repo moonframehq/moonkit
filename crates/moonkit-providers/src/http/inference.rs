@@ -234,18 +234,20 @@ impl Provider {
         options: &AgentToolControls,
     ) -> Result<futures_util::stream::BoxStream<'static, Result<StreamEvent>>> {
         let request = self.inference(messages, tools, options, Operation::Stream)?;
-        match &self.channel {
-            super::Channel::Sse => {},
+        let request = match &self.channel {
+            super::Channel::Sse => request,
             #[cfg(feature = "websocket")]
             super::Channel::Socket(pool) => {
+                let mut request = request;
                 if let Some(stream) = pool
-                    .start(&self.endpoint, request.protocol, &request.body)
+                    .start(&self.endpoint, request.protocol, &mut request.body)
                     .await?
                 {
                     return Ok(stream);
                 }
+                request
             },
-        }
+        };
         let (protocol, response) = request.send(self).await?;
         Ok(sse::events(protocol, response))
     }

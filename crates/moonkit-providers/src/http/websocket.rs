@@ -183,7 +183,7 @@ impl Pool {
         &self,
         endpoint: &Endpoint,
         protocol: Protocol,
-        body: &Value,
+        body: &mut Value,
     ) -> Result<Option<BoxStream<'static, Result<StreamEvent>>>> {
         let auto = self.transport == ProviderStreamTransport::Auto;
         if protocol != Protocol::Responses || !matches!(endpoint.backend, Backend::Compatible) {
@@ -208,13 +208,19 @@ impl Pool {
             },
             Err(error) => return Err(error),
         };
-        let mut create = json!({"type":"response.create","response":body});
-        create["response"]["store"] = json!(false);
+        // Only change the HTTP payload after the last possible SSE fallback.
+        let fields = body
+            .as_object_mut()
+            .ok_or_else(|| Error::InvalidRequest("expected Responses request".into()))?;
+        fields.remove("stream");
+        fields.remove("background");
+        fields.insert("type".into(), json!("response.create"));
+        fields.insert("store".into(), json!(false));
         timeout(
             IO_TIMEOUT,
             connection
                 .socket
-                .send(Message::Text(create.to_string().into())),
+                .send(Message::Text(body.to_string().into())),
         )
         .await
         .map_err(|_| Error::DeliveryUnknown)?

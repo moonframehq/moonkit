@@ -18,6 +18,20 @@ mod responses;
 mod thinking;
 use responses::ResponsesStreamState;
 
+/// Both image and text Responses may omit a terminal snapshot. When present,
+/// its status and output must agree with the completion event.
+pub(super) fn validate_completed(response: &Value) -> Result<()> {
+    if !response.is_object()
+        || !response["error"].is_null()
+        || !response["incomplete_details"].is_null()
+        || (!response["status"].is_null() && response["status"] != "completed")
+        || response.get("output").is_some_and(|v| !v.is_array())
+    {
+        return Err(Error::Protocol("invalid Responses completion".into()));
+    }
+    Ok(())
+}
+
 pub(super) const MAX_EVENT_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Default)]

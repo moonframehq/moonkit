@@ -240,3 +240,60 @@ async fn codex_image_requires_success_and_handles_both_wire_locations_once() {
         Err(Error::Protocol(_))
     ));
 }
+
+#[tokio::test]
+async fn terminal_image_output_is_authoritative_and_must_be_successful() {
+    use moonkit_providers::ImageGenerationRequest;
+    let item = json!({"type":"image_generation_call","result":"YQ=="});
+    let ready = event(json!({"type":"response.output_item.done","item":item}));
+    for snapshot in [
+        json!({"status":"failed"}),
+        json!({"error":{"code":"invalid"}}),
+        json!({"incomplete_details":{"reason":"max_output_tokens"}}),
+        json!({"output":[]}),
+        json!({"output":[{"type":"image_generation_call","status":"failed","result":"YQ=="}]}),
+    ] {
+        let done = event(json!({"type":"response.completed","response":snapshot}));
+        let f = fixture(format!("{SSE}{ready}{done}"), String::new()).await;
+        let endpoint = f.endpoint.with_codex_account("account").unwrap();
+        assert!(
+            endpoint
+                .generate_image(ImageGenerationRequest::new("fixture"))
+                .await
+                .is_err(),
+            "{snapshot}"
+        );
+        f.request.await.unwrap();
+    }
+    let done = event(
+        json!({"type":"response.completed","response":{"output":[item,{"type":"image_generation_call","result":"Yg=="}]}}),
+    );
+    let f = fixture(format!("{SSE}{ready}{done}"), String::new()).await;
+    let endpoint = f.endpoint.with_codex_account("account").unwrap();
+    let result = endpoint
+        .generate_image(ImageGenerationRequest::new("fixture"))
+        .await
+        .unwrap();
+    assert_eq!(
+        result
+            .images
+            .iter()
+            .map(|image| image.data.as_str())
+            .collect::<Vec<_>>(),
+        ["YQ==", "Yg=="]
+    );
+    f.request.await.unwrap();
+}
+
+#[tokio::test]
+async fn discovery_reserves_double_colons_for_provider_instances() {
+    let body = json!({"data":[{"id":"vendor::chat"},{"id":"chat:latest"}]});
+    for preset in ["custom", "github-copilot"] {
+        let f = fixture(format!("{JSON}{body}"), String::new()).await;
+        let models = f.endpoint.with_preset(preset).discover().await.unwrap();
+        assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [
+            "chat:latest"
+        ]);
+        f.request.await.unwrap();
+    }
+}

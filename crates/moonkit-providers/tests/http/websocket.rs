@@ -27,10 +27,14 @@ async fn reuses_one_connection_and_gates_both_responses() {
             let frame = socket.next().await.unwrap().unwrap().into_text().unwrap();
             let sent: Value = serde_json::from_str(&frame).unwrap();
             assert_eq!(sent["type"], "response.create");
-            assert_eq!(sent["response"]["stream"], true);
-            assert_eq!(sent["response"]["store"], false);
+            assert_eq!(sent["model"], "fixture");
+            assert!(sent["input"].is_array());
+            assert_eq!(sent["store"], false);
+            for field in ["response", "stream", "background"] {
+                assert!(sent.get(field).is_none(), "{sent}");
+            }
             if index == 1 {
-                assert_eq!(sent["response"]["tools"][0]["name"], "double")
+                assert_eq!(sent["tools"][0]["name"], "double")
             }
             let first = json!({"type":"response.output_text.delta","delta":"Checking "});
             socket
@@ -382,6 +386,15 @@ async fn fragmented_text_ping_and_fragmented_tool_share_one_response() {
 
 #[tokio::test]
 async fn unfinished_socket_tool_never_commits_or_falls_back() {
+    rejected_socket_tool(r#"{"value":"#, json!({"type":"response.completed"})).await;
+    rejected_socket_tool(
+        r#"{"value":21}"#,
+        json!({"type":"response.completed","response":{"output":[]}}),
+    )
+    .await;
+}
+
+async fn rejected_socket_tool(arguments: &str, terminal: Value) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let model = provider(&listener);
     let server = async {
@@ -390,8 +403,8 @@ async fn unfinished_socket_tool_never_commits_or_falls_back() {
         ws.next().await.unwrap().unwrap();
         for item in [
             json!({"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c","name":"double"}}),
-            json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"value\":"}),
-            json!({"type":"response.completed"}),
+            json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":arguments}),
+            terminal.clone(),
         ] {
             ws.send(Message::Text(item.to_string().into()))
                 .await
@@ -412,10 +425,18 @@ async fn unfinished_socket_tool_never_commits_or_falls_back() {
             stream.next().await,
             Some(StreamEvent::ToolCallArgumentsDelta { .. })
         ));
-        assert!(matches!(
-            stream.next().await,
-            Some(StreamEvent::Error(Error::DeliveryUnknown))
-        ));
+        let error = stream.next().await;
+        if terminal.get("response").is_some() {
+            assert!(matches!(
+                error,
+                Some(StreamEvent::Error(Error::Protocol(_)))
+            ));
+        } else {
+            assert!(matches!(
+                error,
+                Some(StreamEvent::Error(Error::DeliveryUnknown))
+            ));
+        }
     };
     timeout(Duration::from_secs(5), async {
         tokio::join!(server, client)

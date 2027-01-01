@@ -1,7 +1,7 @@
 //! Exercise the runner and transports together. Count actual HTTP posts
 //! and WebSocket sessions, including attempts before the first visible token.
 use {
-    super::{SSE, read_request},
+    crate::{SSE, read_request, tools},
     async_trait::async_trait,
     futures_util::StreamExt,
     moonkit_harness::{Approval, Delivery, Error, Host, RunnerEvent, Turn, run},
@@ -221,4 +221,54 @@ async fn no_output_http_and_websocket_are_terminal() {
 async fn real_rejections_allow_approved_fallback_and_rate_retry() {
     trial(Model::Native, Delivery::Stream, DENIED, Expect::Fallback).await;
     trial(Model::Native, Delivery::Stream, THROTTLED, Expect::Retry).await;
+}
+
+#[tokio::test]
+async fn a_call_omitted_from_the_snapshot_never_reaches_approval() {
+    use {futures_util::SinkExt, tokio_tungstenite::tungstenite::Message};
+    for transport in [
+        ProviderStreamTransport::Sse,
+        ProviderStreamTransport::Websocket,
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let provider = Endpoint::new("local", &base, Some("fixture"))
+            .unwrap()
+            .with_protocol(Protocol::Responses)
+            .model("fixture")
+            .with_stream_transport(transport);
+        let mut turn = Turn::new(Arc::new(provider), vec![ChatMessage::user("hello")]);
+        turn.tools = tools();
+        let serve = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let start = json!({"type":"response.output_item.added","output_index":0,
+                "item":{"type":"function_call","status":"in_progress","call_id":"a","name":"double","arguments":"{\"value\":21}"}
+            });
+            let done = json!({"type":"response.completed","response":{"output":[]}});
+            if transport == ProviderStreamTransport::Sse {
+                read_request(&mut socket).await;
+                socket
+                    .write_all(format!("{SSE}data: {start}\n\ndata: {done}\n\n").as_bytes())
+                    .await
+                    .unwrap();
+                return;
+            }
+            let mut ws = accept_async(socket).await.unwrap();
+            ws.next().await.unwrap().unwrap();
+            for event in [start, done] {
+                ws.send(Message::Text(event.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        };
+        let (_, outcome) = timeout(Duration::from_secs(5), async {
+            tokio::join!(serve, run(turn, &Recorder))
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(outcome, Err(Error::Interrupted(ModelError::Protocol(_)))),
+            "{outcome:?}"
+        );
+    }
 }

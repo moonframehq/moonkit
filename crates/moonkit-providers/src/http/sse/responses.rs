@@ -6,7 +6,7 @@ use {
     moonkit_llm::{Error, Result, StreamEvent},
     serde_json::Value,
     sha2::{Digest, Sha256},
-    std::collections::BTreeMap,
+    std::collections::{BTreeMap, BTreeSet},
 };
 
 struct Call {
@@ -142,7 +142,7 @@ impl ResponsesStreamState {
         item: &Value,
         pending: &Arguments,
         events: &mut Vec<StreamEvent>,
-    ) -> Result<()> {
+    ) -> Result<Option<usize>> {
         // An opening function item may still be in progress. A final
         // snapshot must never endorse that state, even if its JSON parses.
         if item["type"] == "function_call"
@@ -160,7 +160,7 @@ impl ResponsesStreamState {
         item: &Value,
         pending: &Arguments,
         events: &mut Vec<StreamEvent>,
-    ) -> Result<()> {
+    ) -> Result<Option<usize>> {
         if !item["type"].is_string()
             || (!item["content"].is_null()
                 && item["type"] == "message"
@@ -175,8 +175,23 @@ impl ResponsesStreamState {
         {
             return Err(protocol());
         }
+        if item["type"] != "function_call"
+            && let Some(id) = item["id"].as_str()
+            && self
+                .calls
+                .values()
+                .any(|call| call.item_id.as_deref() == Some(id))
+        {
+            return Err(protocol());
+        }
         match item["type"].as_str() {
             Some("function_call") => {
+                if ["call_id", "id", "name"].iter().any(|key| {
+                    item.get(*key)
+                        .is_some_and(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
+                }) {
+                    return Err(protocol());
+                }
                 let id = item["call_id"].as_str();
                 let name = item["name"].as_str();
                 let item_id = item["id"].as_str();
@@ -191,12 +206,22 @@ impl ResponsesStreamState {
                             .then_some(i)
                     })
                     .unwrap_or(index);
-                if let Some(call) = self.calls.get(&index) {
-                    if id.is_some_and(|got| call.id != got)
+                if let Some(call) = self.calls.get_mut(&index) {
+                    if (id.is_none() && (item_id.is_none() || item_id != call.item_id.as_deref()))
+                        || id.is_some_and(|got| call.id != got)
                         || name.is_some_and(|got| call.name != got)
                         || matches!((call.item_id.as_deref(),item_id),(Some(old),Some(new)) if old!=new)
                     {
                         return Err(protocol());
+                    }
+                    if call.item_id.is_none()
+                        && let Some(item_id) = item_id
+                    {
+                        self.item_id_bytes = self.item_id_bytes.saturating_add(item_id.len());
+                        if self.item_id_bytes > super::MAX_EVENT_BYTES {
+                            return Err(protocol());
+                        }
+                        call.item_id = Some(item_id.into());
                     }
                 } else {
                     let id = id.ok_or_else(protocol)?;
@@ -220,6 +245,7 @@ impl ResponsesStreamState {
                     });
                 }
                 Self::snapshot(index, &item["arguments"], pending, events)?;
+                return Ok(Some(index));
             },
             Some("message") => {
                 if let Some(parts) = item["content"].as_array() {
@@ -272,7 +298,7 @@ impl ResponsesStreamState {
             },
             _ => {},
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(super) fn decode(
@@ -368,7 +394,14 @@ impl ResponsesStreamState {
                 self.item(index, &evt["item"], pending, &mut events)?;
             },
             "response.output_item.done" => {
-                self.final_item(index, &evt["item"], pending, &mut events)?
+                let call = self.final_item(index, &evt["item"], pending, &mut events)?;
+                let explicit = compat::responses_output_index(&evt, usize::MAX);
+                if explicit != usize::MAX
+                    && self.calls.contains_key(&explicit)
+                    && call != Some(explicit)
+                {
+                    return Err(protocol());
+                }
             },
             "response.function_call_arguments.delta" => {
                 let index = self.call_index(&evt)?;
@@ -389,15 +422,20 @@ impl ResponsesStreamState {
                 )?;
             },
             "response.completed" => {
-                if (!response.is_null() && !response.is_object())
-                    || (!response["output"].is_null() && !response["output"].is_array())
-                    || (!response["status"].is_null() && response["status"] != "completed")
-                {
-                    return Err(protocol());
-                }
+                super::validate_completed(response)?;
                 if let Some(items) = response["output"].as_array() {
+                    // Only a missing output permits an abbreviated terminal.
+                    // Reconcile by identity, since snapshots can compact indices.
+                    let mut confirmed = BTreeSet::new();
                     for (index, item) in items.iter().enumerate() {
-                        self.final_item(index, item, pending, &mut events)?;
+                        if let Some(call) = self.final_item(index, item, pending, &mut events)?
+                            && !confirmed.insert(call)
+                        {
+                            return Err(protocol());
+                        }
+                    }
+                    if confirmed.len() != self.calls.len() {
+                        return Err(protocol());
                     }
                 }
                 events.extend(
