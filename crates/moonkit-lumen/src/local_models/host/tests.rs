@@ -233,3 +233,54 @@ fn interrupted_generation_is_not_reported_as_a_rejected_prompt() {
         Failure::Context
     );
 }
+
+#[tokio::test]
+async fn inspections_share_one_probe_per_management_action() -> anyhow::Result<()> {
+    use super::{Hardware, HardwareCache, Operation};
+    let cache = HardwareCache::default();
+    let mut calls = 0;
+    let mut probe = async || {
+        calls += 1;
+        Ok(Hardware {
+            total_ram_gb: 8,
+            gguf_available: true,
+            mlx_available: false,
+        })
+    };
+    for _ in 0..2 {
+        cache
+            .for_operation(&Operation::Hardware, &mut probe)
+            .await?;
+        for i in 0..5 {
+            let entry = LocalModelEntry::custom_gguf("fixture/test", &format!("model-{i}.gguf"))?;
+            cache
+                .for_operation(&Operation::Inspect(entry), &mut probe)
+                .await?;
+        }
+    }
+    assert_eq!(calls, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_registrations_reconcile_even_with_idle_eviction_disabled() -> anyhow::Result<()> {
+    use super::{LocalHost, LocalLlmConfig, ModelLifecycleManager, reconcile};
+    let mut old = LocalModelEntry::custom_gguf("fixture/test", "small.gguf")?;
+    old.idle_timeout_secs = Some(0);
+    let mut manager = ModelLifecycleManager::new(
+        LocalHost::default(),
+        LocalLlmConfig {
+            models: vec![old.clone()],
+        },
+        None,
+    )?;
+    let mut expected = old;
+    expected.idle_timeout_secs = Some(30);
+    reconcile(&mut manager, &expected).await?;
+    assert_eq!(manager.config().models, [expected.clone()]);
+    expected.gpu_layers = 1;
+    expected.idle_timeout_secs = Some(0);
+    reconcile(&mut manager, &expected).await?;
+    assert!(manager.config().models.is_empty());
+    Ok(())
+}

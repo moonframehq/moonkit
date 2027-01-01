@@ -22,7 +22,7 @@ use super::{
 mod manager;
 
 pub(super) const AVAILABLE: bool = cfg!(all(unix, feature = "local"));
-const KIND: &str = "local-llm";
+pub(super) const KIND: &str = "local-llm";
 
 pub(super) type Registration = LocalModelEntry;
 

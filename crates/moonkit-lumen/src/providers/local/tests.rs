@@ -90,6 +90,18 @@ async fn local_pin_is_isolated_from_remote_operations_and_arbitrary_paths() -> R
     state.ensure_default();
     let token = CancellationToken::new();
     state = host.commit(state, None, &token).await?;
+    let mut saved = serde_json::to_value(&state)?;
+    saved["pins"] = serde_json::json!([{
+        "role": crate::protocol::AuxiliaryRole::Titles, "profile": "simple",
+        "choice": choice, "instance": id, "kind": KIND, "model": entry.id(),
+        "endpoint": endpoint(Backend::Gguf), "slot": null
+    }]);
+    let mut loaded = host.decode(&serde_json::to_vec(&saved)?)?;
+    assert_eq!(loaded.auxiliary("simple").titles.is_some(), AVAILABLE);
+    assert_eq!(serde_json::to_value(&loaded)?["pins"], saved["pins"]);
+    loaded.accounts.clear();
+    loaded.clear_stale_auxiliary("simple");
+    assert!(loaded.pins.is_empty());
     let revision = state.revision;
     for op in [
         Operation::Refresh {

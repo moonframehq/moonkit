@@ -19,12 +19,12 @@ use {
     },
     tokio::{
         net::{UnixStream, unix::OwnedWriteHalf},
-        sync::{Mutex, Semaphore},
+        sync::{Mutex, RwLock, RwLockWriteGuard, Semaphore},
     },
 };
 
 use super::{
-    Error, Failure, Operation, Profile, Result, Status, validate,
+    Error, Failure, Hardware, Operation, Profile, Result, Status, validate,
     wire::{Action, Reply},
 };
 
@@ -39,8 +39,50 @@ struct State {
     root: PathBuf,
     cache: ModelCache,
     host: LocalHost,
-    manager: Mutex<ModelLifecycleManager<LocalHost>>,
+    manager: RwLock<ModelLifecycleManager<LocalHost>>,
     downloads: Semaphore,
+    hardware: HardwareCache,
+}
+
+// Each management action refreshes hardware once. The ensuing read-only
+// inspections need only cache and residency state, never a fresh MLX probe.
+#[derive(Default)]
+struct HardwareCache(Mutex<Option<Hardware>>);
+
+impl HardwareCache {
+    async fn for_operation(
+        &self,
+        op: &Operation,
+        probe: impl AsyncFnOnce() -> Result<Hardware>,
+    ) -> Result<Hardware> {
+        let mut cached = self.0.lock().await;
+        if let Operation::Inspect(_) = op
+            && let Some(hardware) = *cached
+        {
+            return Ok(hardware);
+        }
+        let hardware = probe().await?;
+        *cached = Some(hardware);
+        Ok(hardware)
+    }
+}
+
+// An old worker may have re-registered the previous settings while their
+// replacement was being saved. Removal checks live leases atomically.
+async fn reconcile(
+    manager: &mut ModelLifecycleManager<LocalHost>,
+    entry: &LocalModelEntry,
+) -> Result<()> {
+    let id = entry.id();
+    let Some(stored) = manager.config().models.iter().find(|m| m.id() == id) else {
+        return Ok(());
+    };
+    if !stored.same_load_config(entry) {
+        manager.remove_model(id).await?;
+    } else if stored.idle_timeout_secs != entry.idle_timeout_secs {
+        manager.set_timeout(id, entry.idle_timeout_secs)?;
+    }
+    Ok(())
 }
 
 fn now() -> u64 {
@@ -63,8 +105,9 @@ impl Service {
             root: path.to_owned(),
             cache: ModelCache::open(path).await?,
             host,
-            manager: Mutex::new(manager),
+            manager: RwLock::new(manager),
             downloads: Semaphore::new(1),
+            hardware: HardwareCache::default(),
         })))
     }
 
@@ -75,7 +118,7 @@ impl Service {
     pub(super) async fn next_deadline(&self) -> Result<Option<Duration>> {
         // A load owns the transition lock, never block the accept loop on it.
         // Its task completion will recompute the next one-shot timeout.
-        let Ok(manager) = self.0.manager.try_lock() else {
+        let Ok(manager) = self.0.manager.try_write() else {
             return Ok(None);
         };
         Ok(manager
@@ -85,14 +128,14 @@ impl Service {
     }
 
     pub(super) async fn vacant(&self) -> Result<bool> {
-        let states = self.0.manager.lock().await.model_states().await?;
+        let states = self.0.manager.read().await.model_states().await?;
         Ok(states
             .into_iter()
             .all(|(_, state)| state == ModelState::Unloaded))
     }
 
     pub(super) async fn evict(&self) -> Result<()> {
-        if let Ok(manager) = self.0.manager.try_lock() {
+        if let Ok(manager) = self.0.manager.try_write() {
             manager.check_idle_models(now()).await?;
         }
         Ok(())
@@ -134,13 +177,16 @@ impl Service {
     ) -> Result<ModelLease> {
         validate(entry)?;
         let id = entry.id();
-        // A warm request needn't wait for unrelated weights to load. The
-        // registry checks the full registration and reserves it atomically.
-        if let Some(lease) = self.0.host.checkout(entry)? {
+        // Warm requests for matching registrations can proceed while a
+        // different model's weights are loading under a shared guard.
+        if let Ok(manager) = self.0.manager.try_read()
+            && manager.config().models.contains(entry)
+            && let Some(lease) = self.0.host.checkout(entry)?
+        {
             return Ok(lease);
         }
-        let mut manager = self.0.manager.lock().await;
-        // Another worker may have finished loading while we were waiting.
+        let mut manager = self.0.manager.write().await;
+        reconcile(&mut manager, entry).await?;
         if let Some(lease) = self.0.host.checkout(entry)? {
             return Ok(lease);
         }
@@ -161,6 +207,7 @@ impl Service {
             return Err(Failure::Busy.into());
         }
         manager.register(entry.clone()).await?;
+        let manager = RwLockWriteGuard::downgrade(manager);
         manager
             .load_model(id, &self.0.cache, &download::Offline, cancel, |_| {})
             .await?;
@@ -173,7 +220,11 @@ impl Service {
         tx: &mut OwnedWriteHalf,
         cancel: &CancellationToken,
     ) -> Result<Status> {
-        let hardware = self.0.host.hardware().await?;
+        let hardware = self
+            .0
+            .hardware
+            .for_operation(&op, async || Ok(self.0.host.hardware().await?))
+            .await?;
         let entry = match &op {
             Operation::Hardware => {
                 return Ok(Status {
@@ -200,11 +251,9 @@ impl Service {
                 drop(self.load(entry, cancel).await?);
             },
             Operation::Unload(_) | Operation::Remove(_) => {
-                let mut manager = self.0.manager.lock().await;
-                if let Some(stored) = manager.config().models.iter().find(|m| m.id() == id) {
-                    if stored != entry {
-                        return Err(Failure::Busy.into());
-                    }
+                let mut manager = self.0.manager.write().await;
+                reconcile(&mut manager, entry).await?;
+                if manager.config().models.iter().any(|m| m.id() == id) {
                     if matches!(op, Operation::Remove(_)) {
                         manager.remove_model(id).await?;
                     } else if !manager.unload_model(id).await? && self.0.host.provider(id).is_some()

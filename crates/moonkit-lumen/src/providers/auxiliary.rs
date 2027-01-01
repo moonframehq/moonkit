@@ -23,6 +23,12 @@ pub(super) struct Pin {
     slot: Option<Uuid>,
 }
 
+impl Pin {
+    fn available(&self) -> bool {
+        self.kind != super::local::KIND || super::local::AVAILABLE
+    }
+}
+
 impl Settings {
     fn pin(&self, profile: &str, role: Role, choice: &str) -> Result<Pin> {
         let mut found = self.accounts.iter().flat_map(|account| {
@@ -41,7 +47,6 @@ impl Settings {
             || !provider.enabled
             || !model.enabled
             || !model.status.routable()
-            || (account.local.is_some() && !super::local::AVAILABLE)
         {
             return Err(Error::Auxiliary);
         }
@@ -68,6 +73,9 @@ impl Settings {
             return Err(Error::Auxiliary);
         }
         let pin = choice.map(|c| self.pin(profile, role, &c)).transpose()?;
+        if pin.as_ref().is_some_and(|p| !p.available()) {
+            return Err(Error::Auxiliary);
+        }
         self.pins.retain(|old| old.role != role);
         self.pins.extend(pin);
         Ok(())
@@ -85,7 +93,7 @@ impl Settings {
     pub(super) fn auxiliary(&self, profile: &str) -> Auxiliary {
         let mut public = Auxiliary::default();
         for pin in &self.pins {
-            if pin.profile != profile {
+            if pin.profile != profile || !pin.available() {
                 continue;
             }
             let slot = match pin.role {
