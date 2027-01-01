@@ -284,3 +284,37 @@ async fn stale_registrations_reconcile_even_with_idle_eviction_disabled() -> any
     assert!(manager.config().models.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn queued_cold_loads_do_not_block_warm_registration_checks() -> anyhow::Result<()> {
+    use super::{LocalHost, LocalLlmConfig, ModelLifecycleManager, RwLockWriteGuard};
+    let dir = tempfile::tempdir()?;
+    let service = Service::new(Profile::Simple, dir.path()).await?;
+    let warm = LocalModelEntry::custom_gguf("fixture/test", "warm.gguf")?;
+    let cold = LocalModelEntry::custom_gguf("fixture/test", "cold.gguf")?;
+    let (permit, mut manager) = service.transition().await?;
+    *manager = ModelLifecycleManager::new(
+        LocalHost::default(),
+        LocalLlmConfig {
+            models: vec![warm.clone(), cold.clone()],
+        },
+        None,
+    )?;
+    let loading = RwLockWriteGuard::downgrade(manager);
+    let cancel = CancellationToken::new();
+    let mut queued = std::pin::pin!(service.load(&cold, &cancel));
+    assert!(futures_util::poll!(&mut queued).is_pending());
+    {
+        let registrations = service.0.manager.try_read()?;
+        assert!(registrations.config().models.contains(&warm));
+        let mut stale = warm;
+        stale.gpu_layers += 1;
+        assert!(!registrations.config().models.contains(&stale));
+    }
+    drop((loading, permit));
+    assert!(matches!(
+        queued.await,
+        Err(Error::Rejected(Failure::Missing))
+    ));
+    Ok(())
+}

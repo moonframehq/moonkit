@@ -19,7 +19,7 @@ use {
     },
     tokio::{
         net::{UnixStream, unix::OwnedWriteHalf},
-        sync::{Mutex, RwLock, RwLockWriteGuard, Semaphore},
+        sync::{Mutex, RwLock, RwLockWriteGuard, Semaphore, SemaphorePermit},
     },
 };
 
@@ -40,6 +40,7 @@ struct State {
     cache: ModelCache,
     host: LocalHost,
     manager: RwLock<ModelLifecycleManager<LocalHost>>,
+    transitions: Semaphore,
     downloads: Semaphore,
     hardware: HardwareCache,
 }
@@ -106,6 +107,7 @@ impl Service {
             cache: ModelCache::open(path).await?,
             host,
             manager: RwLock::new(manager),
+            transitions: Semaphore::new(1),
             downloads: Semaphore::new(1),
             hardware: HardwareCache::default(),
         })))
@@ -170,6 +172,24 @@ impl Service {
         .await
     }
 
+    // Tokio queues new readers behind a waiting writer. Keep competing
+    // loads and removals outside that queue through the entire load, even
+    // after downgrading to a read guard so warm checkouts can proceed.
+    async fn transition(
+        &self,
+    ) -> Result<(
+        SemaphorePermit<'_>,
+        RwLockWriteGuard<'_, ModelLifecycleManager<LocalHost>>,
+    )> {
+        let permit = self
+            .0
+            .transitions
+            .acquire()
+            .await
+            .map_err(|_| Failure::Busy)?;
+        Ok((permit, self.0.manager.write().await))
+    }
+
     async fn load(
         &self,
         entry: &LocalModelEntry,
@@ -185,7 +205,7 @@ impl Service {
         {
             return Ok(lease);
         }
-        let mut manager = self.0.manager.write().await;
+        let (_transition, mut manager) = self.transition().await?;
         reconcile(&mut manager, entry).await?;
         if let Some(lease) = self.0.host.checkout(entry)? {
             return Ok(lease);
@@ -251,7 +271,7 @@ impl Service {
                 drop(self.load(entry, cancel).await?);
             },
             Operation::Unload(_) | Operation::Remove(_) => {
-                let mut manager = self.0.manager.write().await;
+                let (_transition, mut manager) = self.transition().await?;
                 reconcile(&mut manager, entry).await?;
                 if manager.config().models.iter().any(|m| m.id() == id) {
                     if matches!(op, Operation::Remove(_)) {
