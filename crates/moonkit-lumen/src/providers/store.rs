@@ -38,16 +38,6 @@ fn sync_settings(_dir: &Path, published: &File) -> io::Result<()> {
     published.sync_all()
 }
 
-/// A concurrent fork may inherit a descriptor before exec. Release the
-/// advisory lock explicitly even if that process still holds a duplicate.
-pub(super) struct Guard(File);
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
-
 const LOCK_WAIT: Duration = Duration::from_secs(40);
 
 #[derive(Clone)]
@@ -105,7 +95,30 @@ impl Host {
         Ok(state)
     }
 
-    pub(super) async fn lock(&self, name: &str, cancel: &CancellationToken) -> Result<Guard> {
+    // A refresh response can invalidate the old secret. Its blocking owner
+    // must finish even if the initiating turn or async runtime shuts down.
+    pub(super) fn rotation_settings_lock(&self) -> Result<private_file::Lock> {
+        let path = self.dir.join("settings.lock");
+        private_file::prepare(&path)?;
+        let file = File::options().read(true).write(true).open(path)?;
+        let start = std::time::Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(private_file::Lock::acquired(file)),
+                Err(TryLockError::Error(error)) => return Err(error.into()),
+                Err(TryLockError::WouldBlock) if start.elapsed() >= LOCK_WAIT => {
+                    return Err(Error::Timeout);
+                },
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(25)),
+            }
+        }
+    }
+
+    pub(super) async fn lock(
+        &self,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<private_file::Lock> {
         let path = self.dir.join(name);
         let acquire = async {
             let file = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -115,7 +128,7 @@ impl Host {
             .await??;
             loop {
                 match file.try_lock() {
-                    Ok(()) => return Ok(Guard(file)),
+                    Ok(()) => return Ok(private_file::Lock::acquired(file)),
                     Err(TryLockError::WouldBlock) => {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     },

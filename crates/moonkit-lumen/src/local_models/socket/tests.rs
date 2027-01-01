@@ -5,7 +5,8 @@ async fn a_cancelled_launcher_never_keeps_the_next_start_waiting() -> anyhow::Re
     let root = tempfile::tempdir()?;
     let path = root.path().join("start.lock");
     let first = File::create(&path)?;
-    first.lock()?;
+    let _inherited = first.try_clone()?;
+    let first = acquire_start(first).await?;
     let mut pending = Box::pin(acquire_start(File::open(&path)?));
     assert!(futures_util::poll!(&mut pending).is_pending());
     drop(pending);

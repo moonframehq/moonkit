@@ -146,3 +146,24 @@ fn owned(metadata: &fs::Metadata, directory: bool) -> bool {
 fn owned(_: &fs::Metadata, _: bool) -> bool {
     true
 }
+
+/// Release advisory locks even when a concurrent fork temporarily owns a
+/// duplicate of the same open file description.
+pub(crate) struct Lock(fs::File);
+
+impl Lock {
+    #[cfg(all(test, unix))]
+    pub(crate) fn duplicate(&self) -> io::Result<fs::File> {
+        self.0.try_clone()
+    }
+
+    pub(crate) fn acquired(file: fs::File) -> Self {
+        Self(file)
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}

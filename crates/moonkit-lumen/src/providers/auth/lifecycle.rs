@@ -309,3 +309,19 @@ async fn unrelated_edit_keeps_rotated_token_but_rejects_the_stale_turn() -> anyh
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn dropping_the_refresh_waiter_does_not_drop_a_pending_rotation() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let host = profile(root.path());
+    let (_, account) = seed(&host, 19102).await?;
+    let name = format!("refresh-{}.lock", account.slot.ok_or(Error::Invalid)?);
+    let cancel = CancellationToken::new();
+    let rotation = host.lock(&name, &cancel).await?;
+    let settings = host.lock("settings.lock", &cancel).await?;
+    drop(host.persist_rotation(account.clone(), 1, "replacement".into(), rotation));
+    drop(settings);
+    let _next = host.lock(&name, &cancel).await?;
+    assert_eq!(host.read_secret(&account)?.expose_secret(), "replacement");
+    Ok(())
+}

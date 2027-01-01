@@ -211,6 +211,7 @@ impl Host {
         let Some(client) = client else {
             return Ok(original);
         };
+        let rotation = rotation.ok_or(Error::NeedsKey)?;
         let tokens = OAuthTokens::decode_secret(secret.expose_secret())?;
         let Some(updated) = client.refresh_if_needed(&tokens, cancel).await? else {
             return Ok(original);
@@ -220,25 +221,30 @@ impl Host {
         }
         let replacement = SecretString::from(updated.encode_secret()?);
         let access = account.connect_with(Some(&replacement), Some(client), transport)?;
-        let lock = self.lock("settings.lock", cancel).await?;
+        self.persist_rotation(account.clone(), revision, replacement, rotation)
+            .await??;
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        Ok(access)
+    }
+
+    fn persist_rotation(
+        &self,
+        current: Account,
+        revision: u64,
+        replacement: SecretString,
+        rotation: crate::private_file::Lock,
+    ) -> tokio::task::JoinHandle<Result<()>> {
         let host = self.clone();
-        let current = account.clone();
-        let pending = cancel.child_token();
-        let _on_drop = pending.clone().drop_guard();
         tokio::task::spawn_blocking(move || {
-            // Both guards must outlive the blocking keyring write even if
-            // its caller is dropped. Never race another refresh or signout.
-            let _locks = (rotation, lock);
+            let _rotation = rotation;
+            let _settings = host.rotation_settings_lock()?;
             let state = host.current()?;
             current.check_grant(&state)?;
-            if pending.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
             host.save_secret(&current, Some(&replacement))?;
             state.check(revision)
         })
-        .await??;
-        Ok(access)
     }
 }
 

@@ -99,10 +99,10 @@ pub(super) async fn connect(profile: Profile) -> Result<UnixStream> {
 
 // A blocking flock survives cancellation of spawn_blocking, which would
 // leave short-lived settings helpers stuck in Tokio shutdown after timeout.
-async fn acquire_start(lock: File) -> Result<File> {
+async fn acquire_start(lock: File) -> Result<private_file::Lock> {
     loop {
         match lock.try_lock() {
-            Ok(()) => return Ok(lock),
+            Ok(()) => return Ok(private_file::Lock::acquired(lock)),
             Err(TryLockError::WouldBlock) => tokio::time::sleep(Duration::from_millis(25)).await,
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }

@@ -68,8 +68,8 @@ fn inherited_descriptors_do_not_extend_a_probe() -> anyhow::Result<()> {
     let id = Uuid::new_v4().to_string();
     let lease = Permit::reserve(&store, &id, 0, [0; 32])?;
     // Simulate a concurrent fork before exec closes inherited descriptors.
-    let _instance = lease._instance.0.try_clone()?;
-    let _global = lease._global.0.try_clone()?;
+    let _instance = lease._instance.duplicate()?;
+    let _global = lease._global.duplicate()?;
     drop(lease);
     assert!(try_lock(&root.path().join("probe-slots/0.lock"))?.is_some());
     let _next = Permit::reserve(&store, &id, 0, [0; 32])?;

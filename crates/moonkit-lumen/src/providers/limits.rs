@@ -42,29 +42,19 @@ pub(super) struct Permit {
     host: Host,
     revision: u64,
     scope: [u8; 32],
-    _global: ProbeLock,
-    _instance: ProbeLock,
+    _global: private_file::Lock,
+    _instance: private_file::Lock,
     path: PathBuf,
     previous: Backoff,
     retry_ms: Arc<AtomicU64>,
     pub(super) retry_at: Option<u64>,
 }
 
-struct ProbeLock(File);
-
-impl Drop for ProbeLock {
-    fn drop(&mut self) {
-        // A concurrent fork can keep the open file description alive until
-        // exec. Release immediately, including on a failed slot reservation.
-        let _ = self.0.unlock();
-    }
-}
-
-fn try_lock(path: &Path) -> Result<Option<ProbeLock>> {
+fn try_lock(path: &Path) -> Result<Option<private_file::Lock>> {
     private_file::prepare(path)?;
     let file = File::options().read(true).write(true).open(path)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(ProbeLock(file))),
+        Ok(()) => Ok(Some(private_file::Lock::acquired(file))),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(error.into()),
     }
