@@ -2,10 +2,19 @@
 #[path = "../../tests/support/mod.rs"]
 mod support;
 
-use {crate::oauth::*, support::fixture};
+use {crate::oauth::*, support::fixture, tokio::time::advance};
 
-#[tokio::test]
+// A blocking task inhibits Tokio's automatic time jumps while the OS
+// delivers loopback traffic. Dropping the sender releases it, even on panic.
+fn hold_time() -> tokio::sync::oneshot::Sender<()> {
+    let (release, wait) = tokio::sync::oneshot::channel();
+    tokio::task::spawn_blocking(move || wait.blocking_recv());
+    release
+}
+
+#[tokio::test(start_paused = true)]
 async fn copilot_exchanges_the_github_grant_privately_and_validates_the_api_origin() {
+    let _clock = hold_time();
     let (base, requests) = fixture(vec![
         (200,r#"{"device_code":"private","user_code":"TEST","verification_uri":"https://github.com/login/device","interval":1}"#),
         (200,r#"{"access_token":"github-test"}"#),
@@ -24,9 +33,11 @@ async fn copilot_exchanges_the_github_grant_privately_and_validates_the_api_orig
     client.now = || 0;
     let cancel = CancellationToken::new();
     let grant = client
-        .login(&cancel, |prompt| {
-            assert_eq!(prompt.code.as_deref(), Some("TEST"))
-        })
+        .login_with_wait(
+            &cancel,
+            |prompt| assert_eq!(prompt.code.as_deref(), Some("TEST")),
+            advance,
+        )
         .await
         .unwrap();
     assert_eq!(grant.access_token(), "copilot-test");
@@ -61,8 +72,9 @@ async fn copilot_exchanges_the_github_grant_privately_and_validates_the_api_orig
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancelled_device_logins_do_not_consume_the_next_grant() {
+    let _clock = hold_time();
     for kind in ["github-copilot", "kimi-code"] {
         let page = if kind == "github-copilot" {
             "https://github.com/login/device"
@@ -74,15 +86,8 @@ async fn cancelled_device_logins_do_not_consume_the_next_grant() {
         } else {
             r#"{"device_code":"device-private","user_code":"TEST-1234","verification_uri":"https://auth.kimi.com/start","interval":1}"#
         };
-        // This grant stays pending until the second prompt cancels it.
-        // Its first poll must never race the second authorization request.
-        let pending = if kind == "github-copilot" {
-            r#"{"device_code":"device-private","user_code":"TEST-1234","verification_uri":"https://github.com/login/device","interval":900}"#
-        } else {
-            r#"{"device_code":"device-private","user_code":"TEST-1234","verification_uri":"https://auth.kimi.com/start","interval":900}"#
-        };
         let mut replies = vec![
-            (200, pending),
+            (200, code),
             (200, code),
             (
                 400,
@@ -129,20 +134,27 @@ async fn cancelled_device_logins_do_not_consume_the_next_grant() {
             async {
                 ready.await.unwrap();
                 client
-                    .login(&other, |p| {
-                        prompt(p);
-                        stop.cancel();
-                    })
+                    .login_with_wait(
+                        &other,
+                        |p| {
+                            prompt(p);
+                            stop.cancel();
+                        },
+                        advance,
+                    )
                     .await
             }
         );
         assert!(matches!(cancelled, Err(Error::Cancelled)));
         assert!(matches!(denied, Err(Error::AccessDenied)));
         assert!(matches!(
-            client.login(&other, prompt).await,
+            client.login_with_wait(&other, prompt, advance).await,
             Err(Error::Expired)
         ));
-        let recovered = client.login(&other, prompt).await.unwrap();
+        let recovered = client
+            .login_with_wait(&other, prompt, advance)
+            .await
+            .unwrap();
         let expected = if kind == "github-copilot" {
             "api-private"
         } else {
@@ -166,5 +178,71 @@ async fn cancelled_device_logins_do_not_consume_the_next_grant() {
                 assert!(!request.contains("private"));
             }
         }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn kimi_polls_pending_and_slow_down_and_refreshes_with_device_headers() {
+    let _clock = hold_time();
+    const DEVICE: &str = r#"{"device_code":"private","user_code":"A+B","verification_uri":"https://auth.kimi.com/start","interval":1,"expires_in":600}"#;
+    let (base, requests) = fixture(vec![
+        (200, DEVICE),
+        (400, r#"{"error":"authorization_pending"}"#),
+        (200, r#"{"error":"slow_down"}"#),
+        (
+            200,
+            r#"{"access_token":"kimi","refresh_token":"refresh","expires_in":1}"#,
+        ),
+        (200, r#"{"access_token":"renewed","expires_in":3600}"#),
+    ])
+    .await;
+    let mut config = OAuthClient::defaults("kimi-code").unwrap();
+    config.auth_url = format!("{base}/auth");
+    config.token_url = format!("{base}/token");
+    let mut api = OAuthClient::with_config(
+        "kimi-code",
+        Some("test-device"),
+        config,
+        Client::builder().no_proxy(),
+    )
+    .unwrap();
+    api.now = || 0;
+    let mut delays = Vec::new();
+    let cancel = CancellationToken::new();
+    let tokens = api
+        .login_with_wait(
+            &cancel,
+            |prompt| {
+                assert_eq!(prompt.code.as_deref(), Some("A+B"));
+                assert_eq!(prompt.expires_in, 600);
+                assert!(
+                    Url::parse(&prompt.url)
+                        .unwrap()
+                        .query_pairs()
+                        .any(|(key, value)| key == "user_code" && value == "A+B")
+                );
+                assert!(!prompt.url.contains("private"));
+            },
+            |delay| {
+                delays.push(delay.as_secs());
+                advance(delay)
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(delays, [1, 1, 6]);
+    assert_eq!(tokens.access_token(), "kimi");
+    let renewed = api
+        .refresh_if_needed(&tokens, &cancel)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(renewed.access_token(), "renewed");
+    for request in requests.await.unwrap() {
+        assert!(
+            request
+                .to_lowercase()
+                .contains("x-msh-device-id: test-device")
+        );
     }
 }

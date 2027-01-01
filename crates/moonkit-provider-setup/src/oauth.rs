@@ -172,10 +172,20 @@ impl OAuthClient {
         cancel: &CancellationToken,
         prompt: impl FnOnce(LoginPrompt),
     ) -> Result<OAuthTokens> {
+        self.login_with_wait(cancel, prompt, tokio::time::sleep)
+            .await
+    }
+
+    async fn login_with_wait<F: Future<Output = ()>>(
+        &self,
+        cancel: &CancellationToken,
+        prompt: impl FnOnce(LoginPrompt),
+        wait: impl FnMut(Duration) -> F,
+    ) -> Result<OAuthTokens> {
         interruptible(cancel, async {
             match self.kind {
                 Kind::Codex => self.loopback_login(prompt).await,
-                Kind::Copilot | Kind::KimiCode => self.device_login(prompt).await,
+                Kind::Copilot | Kind::KimiCode => self.device_login(prompt, wait).await,
             }
         })
         .await

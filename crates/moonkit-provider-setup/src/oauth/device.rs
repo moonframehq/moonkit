@@ -3,13 +3,13 @@ use std::time::Duration;
 use {
     secrecy08::{ExposeSecret, Secret},
     serde::Deserialize,
-    tokio::time::{Instant, sleep, timeout_at},
+    tokio::time::{Instant, timeout_at},
     url::Url,
 };
 
-use {
-    super::{Kind, LoginPrompt, OAuthClient, OAuthTokens, TokenResponse, check_status, response},
-    crate::{Error, Result},
+use crate::{
+    Error, Result,
+    oauth::{Kind, LoginPrompt, OAuthClient, OAuthTokens, TokenResponse, check_status, response},
 };
 
 #[derive(Deserialize)]
@@ -23,9 +23,10 @@ struct DeviceCode {
 }
 
 impl OAuthClient {
-    pub(super) async fn device_login(
+    pub(super) async fn device_login<F: Future<Output = ()>>(
         &self,
         prompt: impl FnOnce(LoginPrompt),
+        mut wait: impl FnMut(Duration) -> F,
     ) -> Result<OAuthTokens> {
         let scopes = self.config.scopes.join(" ");
         let (status, code): (_, DeviceCode) =
@@ -45,7 +46,7 @@ impl OAuthClient {
         let mut interval = code.interval.unwrap_or(5).clamp(1, 900);
         let token = timeout_at(deadline, async {
             loop {
-                sleep(Duration::from_secs(interval)).await;
+                wait(Duration::from_secs(interval)).await;
                 // A timeout polls its inner future first. At the boundary,
                 // never send the device secret or accept a late response.
                 if Instant::now() >= deadline {
@@ -81,7 +82,7 @@ impl OAuthClient {
         if self.kind == Kind::Copilot {
             let github = token
                 .access_token
-                .filter(super::tokens::usable)
+                .filter(crate::oauth::tokens::usable)
                 .ok_or(Error::InvalidResponse)?;
             return self.exchange_copilot(&github).await;
         }
@@ -91,7 +92,7 @@ impl OAuthClient {
 
 fn verification_url(client: &OAuthClient, code: &DeviceCode) -> Result<String> {
     let private = code.device_code.expose_secret();
-    if !super::tokens::usable(&code.device_code)
+    if !crate::oauth::tokens::usable(&code.device_code)
         || code.user_code.trim().is_empty()
         || code.user_code.len() > 1024
         || code.user_code.contains(char::is_control)

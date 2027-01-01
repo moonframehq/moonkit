@@ -178,48 +178,12 @@ async fn loopback_listener_ignores_forgery_and_closes_after_the_valid_code() {
 
 const DEVICE: &str = r#"{"device_code":"private","user_code":"A+B","verification_uri":"https://auth.kimi.com/start","interval":1,"expires_in":600}"#;
 
-#[tokio::test]
-async fn kimi_polls_pending_and_slow_down_and_refreshes_with_device_headers() {
-    let (base, requests) = fixture(vec![
-        (200, DEVICE),
-        (400, r#"{"error":"authorization_pending"}"#),
-        (200, r#"{"error":"slow_down"}"#),
-        (
-            200,
-            r#"{"access_token":"kimi","refresh_token":"refresh","expires_in":1}"#,
-        ),
-        (200, r#"{"access_token":"renewed","expires_in":3600}"#),
-    ])
-    .await;
-    let api = client("kimi-code", &base);
-    let cancel = CancellationToken::new();
-    let tokens = api
-        .login(&cancel, |prompt| {
-            assert_eq!(prompt.code.as_deref(), Some("A+B"));
-            assert_eq!(prompt.expires_in, 600);
-            assert_eq!(query(&prompt.url)["user_code"], "A+B");
-            assert!(!prompt.url.contains("private"));
-        })
-        .await
-        .unwrap();
-    assert_eq!(tokens.access_token(), "kimi");
-    let renewed = api
-        .refresh_if_needed(&tokens, &cancel)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(renewed.access_token(), "renewed");
-    for request in requests.await.unwrap() {
-        assert!(
-            request
-                .to_lowercase()
-                .contains("x-msh-device-id: test-device")
-        );
-    }
-}
-
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancellation_drops_pending_device_login_and_expiry_stops_polling() {
+    // Hold virtual time during loopback I/O. Only advance from the prompt,
+    // once the grant deadline and polling interval are known.
+    let (_release, wait) = tokio::sync::oneshot::channel::<()>();
+    tokio::task::spawn_blocking(move || wait.blocking_recv());
     let (base, requests) = fixture(vec![
         (200, DEVICE),
         (200, r#"{"device_code":"boundary","user_code":"TEST","verification_uri":"https://auth.kimi.com/","interval":1,"expires_in":1}"#),
@@ -232,7 +196,10 @@ async fn cancellation_drops_pending_device_login_and_expiry_stops_polling() {
         Err(Error::Cancelled)
     ));
     assert!(matches!(
-        api.login(&CancellationToken::new(), |_| {}).await,
+        api.login(&CancellationToken::new(), |prompt| {
+            tokio::spawn(tokio::time::advance(Duration::from_secs(prompt.expires_in)));
+        })
+        .await,
         Err(Error::Expired)
     ));
     // The next attempt owns the third response. No poll may be sent
