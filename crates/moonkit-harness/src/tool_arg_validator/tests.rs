@@ -1,5 +1,5 @@
 use {
-    super::*,
+    crate::tool_arg_validator::*,
     moonkit_llm::{ToolCallArgumentDiagnostic, ToolCallArgumentSource},
     serde_json::json,
 };
@@ -56,14 +56,21 @@ fn validation_error_can_include_argument_decode_diagnostic() {
 }
 
 #[test]
-fn null_field_counts_as_missing() {
+fn required_null_must_match_the_declared_type() {
     let schema = json!({
         "type": "object",
         "properties": { "command": { "type": "string" } },
         "required": ["command"]
     });
     let err = validate_tool_args(&schema, &json!({"command": null})).unwrap_err();
-    assert_eq!(err.missing_required, vec!["command".to_string()]);
+    assert!(err.missing_required.is_empty());
+    assert_eq!(err.type_mismatches[0].actual, "null");
+    for kind in [json!("null"), json!(["integer", "null"])] {
+        let schema = json!({"properties":{"value":{"type":kind}}, "required":["value"]});
+        assert!(validate_tool_args(&schema, &json!({"value":null})).is_ok());
+        assert!(validate_tool_args(&schema, &json!({})).is_err());
+        assert!(validate_tool_args(&schema, &json!({"value":"bad"})).is_err());
+    }
 }
 
 #[test]

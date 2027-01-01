@@ -58,7 +58,7 @@ pub(super) async fn completion(
                         }
                     })
                     .collect();
-                crate::openai_compat::normalize_tool_call_arguments_from_schemas(
+                moonkit_llm::normalize_tool_call_arguments_from_schemas(
                     &mut response.tool_calls,
                     tools,
                 );

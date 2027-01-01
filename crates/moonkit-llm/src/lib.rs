@@ -17,6 +17,7 @@ mod chat_config;
 mod convert;
 mod error;
 mod json_repair;
+mod normalize;
 mod options;
 mod providers;
 mod stream;
@@ -40,6 +41,7 @@ pub use {
     },
     error::{Error, Result},
     json_repair::repair_json,
+    normalize::normalize_tool_call_arguments_from_schemas,
     options::{AgentModelConfig, AgentToolControls, ReasoningEffort, ToolChoice},
     providers::{
         CacheRetention, ModelOverride, OAuthProviderConfig, ProviderEntry, ProviderStreamTransport,

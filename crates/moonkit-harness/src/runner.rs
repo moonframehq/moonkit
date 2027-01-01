@@ -182,6 +182,10 @@ async fn run_loop(
             response.text = remaining;
             response.tool_calls = calls;
         }
+        moonkit_llm::normalize_tool_call_arguments_from_schemas(
+            &mut response.tool_calls,
+            &tools.schemas,
+        );
         if iterations == 1
             && response.tool_calls.is_empty()
             && tools.find("exec").is_some()

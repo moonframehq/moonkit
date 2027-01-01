@@ -165,14 +165,11 @@ pub fn validate_tool_args(schema: &Value, args: &Value) -> Result<(), ToolArgErr
         },
     };
 
-    let mut missing_required = Vec::new();
-    for field in &required_list {
-        match args_obj.get(field) {
-            None => missing_required.push(field.clone()),
-            Some(Value::Null) => missing_required.push(field.clone()),
-            Some(_) => {},
-        }
-    }
+    let missing_required: Vec<_> = required_list
+        .iter()
+        .filter(|field| !args_obj.contains_key(*field))
+        .cloned()
+        .collect();
 
     let mut type_mismatches = Vec::new();
     if let Some(props) = properties {
@@ -180,7 +177,8 @@ pub fn validate_tool_args(schema: &Value, args: &Value) -> Result<(), ToolArgErr
             let Some(actual_val) = args_obj.get(field) else {
                 continue; // Missing-required is handled above; optional missing is fine.
             };
-            if actual_val.is_null() {
+            // Strict providers use null for omitted optional parameters.
+            if actual_val.is_null() && !required_list.contains(field) {
                 continue;
             }
             let Some(expected_type) = prop_schema.as_object().and_then(|o| o.get("type")) else {

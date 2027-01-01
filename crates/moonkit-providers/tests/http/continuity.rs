@@ -378,3 +378,91 @@ fn history_scope_tracks_the_account_and_route_across_token_refresh() {
     assert_ne!(first, scope("a", "token1", "account2", "model1"));
     assert_ne!(first, scope("a", "token1", "account1", "model2"));
 }
+
+struct CheckArguments(std::sync::Mutex<Vec<Value>>);
+
+#[async_trait]
+impl Host for CheckArguments {
+    fn event(&self, _: RunnerEvent) {}
+
+    async fn sleep(&self, _: Duration) {
+        panic!("unexpected retry")
+    }
+
+    async fn approve(&self, call: &ToolCall) -> Approval {
+        self.0.lock().unwrap().push(call.arguments.clone());
+        Approval::Allow
+    }
+
+    async fn execute(&self, call: &ToolCall) -> ToolOutcome {
+        self.0.lock().unwrap().push(call.arguments.clone());
+        ToolOutcome::Success(json!("ok"))
+    }
+}
+
+#[tokio::test]
+async fn stream_and_completion_normalize_arguments_before_approval() {
+    use moonkit_harness::Delivery;
+    let args = json!({"allow_tools":r#"["read_file"]"#,"limit":null,"empty":""}).to_string();
+    let expected = json!({"allow_tools":["read_file"],"limit":null,"empty":null});
+    let schema = json!({"name":"select","parameters":{"type":"object","properties":{
+        "allow_tools":{"type":"array","items":{"type":"string"}},
+        "limit":{"type":["integer","null"]},"empty":{"type":"null"}
+    },"required":["allow_tools","limit","empty"]}});
+    for delivery in [Delivery::Stream, Delivery::Complete] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let model = Endpoint::new("alias", &base, Some("fixture"))
+            .unwrap()
+            .model("fixture-chat");
+        let mut turn = Turn::new(Arc::new(model), vec![ChatMessage::user("select")]);
+        turn.delivery = delivery;
+        turn.tools = vec![schema.clone()];
+        let host = CheckArguments(Default::default());
+        let call =
+            json!({"id":"c1","type":"function","function":{"name":"select","arguments":args}});
+        let replies = match delivery {
+            Delivery::Complete => [
+                format!(
+                    "{JSON}{}",
+                    json!({"choices":[{"message":{"role":"assistant","tool_calls":[call]},"finish_reason":"tool_calls"}]})
+                ),
+                format!(
+                    "{JSON}{}",
+                    json!({"choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]})
+                ),
+            ],
+            Delivery::Stream => {
+                let mut first = call;
+                first["index"] = json!(3);
+                let (start, end) = args.split_at(15);
+                first["function"]["arguments"] = json!(start);
+                let chunks = delta(json!({"tool_calls":[first]}))
+                    + &delta(json!({"tool_calls":[{"index":3,"function":{"arguments":end}}]}))
+                    + &event(json!({"choices":[{"finish_reason":"tool_calls"}]}));
+                [
+                    format!("{SSE}{chunks}data: [DONE]\n\n"),
+                    format!("{SSE}{}data: [DONE]\n\n", delta(json!({"content":"done"}))),
+                ]
+            },
+        };
+        let serve = async {
+            for reply in replies {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                read_request(&mut socket).await;
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        };
+        let (_, result) = timeout(Duration::from_secs(5), async {
+            tokio::join!(serve, run(turn, &host))
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap().text, "done");
+        assert_eq!(
+            *host.0.lock().unwrap(),
+            [expected.clone(), expected.clone()],
+            "{delivery:?}"
+        );
+    }
+}

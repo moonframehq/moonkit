@@ -387,7 +387,7 @@ impl LlmProvider for Provider {
         for call in &mut result.tool_calls {
             self.bind_call(&mut call.metadata);
         }
-        compat::normalize_tool_call_arguments_from_schemas(&mut result.tool_calls, tools);
+        moonkit_llm::normalize_tool_call_arguments_from_schemas(&mut result.tool_calls, tools);
         Ok(result)
     }
 
