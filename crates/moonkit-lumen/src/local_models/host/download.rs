@@ -10,7 +10,9 @@ use {
     futures_util::StreamExt,
     moonkit_provider_setup::{
         CancellationToken, Error as SetupError, Result as SetupResult,
-        local::{HubResponse, HubTransport, HuggingFace, LocalModelEntry, ModelCache},
+        local::{
+            DownloadProgress, HubResponse, HubTransport, HuggingFace, LocalModelEntry, ModelCache,
+        },
     },
     tokio::{net::unix::OwnedWriteHalf, sync::watch},
     url::Url,
@@ -109,18 +111,52 @@ pub(super) async fn transfer_with(
         sender.send_replace(Some(event));
     });
     tokio::pin!(task);
+    let mut progress = Progress::new(tx);
     loop {
         let done = tokio::select! {
             changed = events.changed() => { changed.map_err(|_| Error::Protocol)?; false }
-            result = &mut task => { result?; true }
+            result = &mut task => {
+                result?;
+                if !events.has_changed().map_err(|_| Error::Protocol)? {
+                    return Ok(());
+                }
+                true
+            }
         };
         let event = *events.borrow_and_update();
         if let Some(event) = event {
-            wire::send(tx, &Reply::Progress(event)).await?;
+            progress.send(event).await?;
         }
         if done {
             return Ok(());
         }
+    }
+}
+
+// A watch receiver can first observe a later byte count or even completion
+// when the download advances several times in one poll. A cache hit is a
+// separate, single-frame response and never starts a transfer.
+struct Progress<'a> {
+    tx: &'a mut OwnedWriteHalf,
+    started: bool,
+}
+
+impl<'a> Progress<'a> {
+    fn new(tx: &'a mut OwnedWriteHalf) -> Self {
+        Self { tx, started: false }
+    }
+
+    async fn send(&mut self, event: DownloadProgress) -> Result<()> {
+        if !self.started
+            && matches!(
+                event,
+                DownloadProgress::Transferring { .. } | DownloadProgress::Complete { .. }
+            )
+        {
+            wire::send(self.tx, &Reply::Progress(DownloadProgress::Starting)).await?;
+        }
+        self.started = true;
+        wire::send(self.tx, &Reply::Progress(event)).await
     }
 }
 
