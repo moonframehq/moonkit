@@ -1,6 +1,6 @@
 //! The server never ends the HTTP body. A terminal event or cancellation
 //! must release it even if the caller never polls the stream again.
-use {super::*, tokio::io::AsyncReadExt};
+use {super::*, std::io::ErrorKind, tokio::io::AsyncReadExt};
 
 fn models(base: &str) -> Vec<Box<dyn LlmProvider>> {
     let native = Endpoint::new("native", base, Some("fixture"))
@@ -24,7 +24,11 @@ async fn disconnected(socket: &mut TcpStream) {
     let mut byte = [0];
     match socket.read(&mut byte).await {
         Ok(0) => {},
-        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {},
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+            ) => {},
         other => panic!("unexpected socket state {other:?}"),
     }
 }
