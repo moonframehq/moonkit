@@ -52,7 +52,7 @@ impl Outbox {
 
     pub(super) fn spawn(
         mut stdout: impl Write + Send + 'static,
-    ) -> io::Result<(Self, thread::JoinHandle<()>)> {
+    ) -> io::Result<(Self, thread::JoinHandle<io::Result<()>>)> {
         let (output, mut reader) = Self::channel();
         let writer = thread::Builder::new()
             .name("moltis-writer".into())
@@ -60,21 +60,14 @@ impl Outbox {
                 let mut batch = Vec::with_capacity(DELTAS);
                 while reader.blocking_recv_many(&mut batch, DELTAS) != 0 {
                     let deltas = batch.iter_mut().filter_map(|line| line.delta.take());
-                    if Delta::append_batch(deltas).is_err() {
-                        // Fail closed. A display-only suffix cannot be
-                        // reconstructed after exposing unrecorded text.
-                        return;
-                    }
+                    // Never expose text if its recovery record could not be written.
+                    Delta::append_batch(deltas)?;
                     for line in batch.drain(..) {
-                        if stdout
-                            .write_all(&line.bytes)
-                            .and_then(|()| stdout.flush())
-                            .is_err()
-                        {
-                            return;
-                        }
+                        stdout.write_all(&line.bytes)?;
+                        stdout.flush()?;
                     }
                 }
+                Ok(())
             })?;
         Ok((output, writer))
     }
@@ -103,7 +96,7 @@ impl Outbox {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) async fn stream(&self, method: &str, params: &impl Serialize) -> Result<()> {
         self.stream_recorded(method, params, None).await
     }

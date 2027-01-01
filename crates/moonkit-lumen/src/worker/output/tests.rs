@@ -20,7 +20,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 struct Stalled {
     output: Outbox,
-    writer: thread::JoinHandle<()>,
+    writer: thread::JoinHandle<io::Result<()>>,
     reader: UnixStream,
     prefix: u64,
 }
@@ -54,7 +54,7 @@ impl Stalled {
         self,
     ) -> (
         Outbox,
-        thread::JoinHandle<()>,
+        thread::JoinHandle<io::Result<()>>,
         thread::JoinHandle<Vec<Value>>,
     ) {
         let Self {
@@ -123,7 +123,7 @@ async fn stalled_writer_resumes_in_order_without_repeating_final_text() {
         )
         .unwrap();
     drop(sender);
-    writer.join().unwrap();
+    writer.join().unwrap().unwrap();
     let messages = drain.join().unwrap();
     assert_eq!(messages.len(), count + 2);
     for (i, line) in messages[..count].iter().enumerate() {
@@ -169,7 +169,7 @@ async fn dropping_a_blocked_send_reserves_terminal_capacity_without_a_late_chunk
     let (sender, writer, drain) = stalled.drain();
     sender.stream("next-turn", &()).await.unwrap();
     drop(sender);
-    writer.join().unwrap();
+    writer.join().unwrap().unwrap();
     let messages = drain.join().unwrap();
     assert_eq!(messages.len(), DELTAS + 3);
     assert_eq!(messages[DELTAS]["method"], "cancelled-tool");
@@ -193,7 +193,7 @@ async fn disconnect_wakes_a_sender_waiting_for_capacity() {
         .await
         .unwrap();
     assert!(blocked.await.is_err());
-    stalled.writer.join().unwrap();
+    assert!(stalled.writer.join().unwrap().is_err());
 }
 
 #[tokio::test]
@@ -223,8 +223,40 @@ async fn long_replay_leaves_space_for_session_response_and_title() {
     tokio::time::timeout(WAIT, replay).await.unwrap();
     drop(sender);
     drop(output);
-    writer.join().unwrap();
+    writer.join().unwrap().unwrap();
     let frames = drain.join().unwrap();
     assert_eq!(frames[CONTROLS * 2]["result"]["sessionId"], "loaded");
     assert_eq!(frames[CONTROLS * 2 + 1]["method"], "title");
+}
+
+#[test]
+fn shutdown_reports_a_late_write_or_flush_failure() {
+    enum Fail {
+        Write,
+        Flush,
+    }
+    impl Write for Fail {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            match self {
+                Fail::Write => Err(io::ErrorKind::BrokenPipe.into()),
+                Fail::Flush => Ok(data.len()),
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+    for fail in [Fail::Write, Fail::Flush] {
+        let (out, writer) = Outbox::spawn(fail).unwrap();
+        out.notify("last", &()).unwrap();
+        drop(out);
+        let shutdown = crate::worker::Shutdown {
+            outcome: Ok(()),
+            writer,
+        };
+        assert!(
+            matches!(shutdown.finish(), Err(Error::Io(e)) if e.kind()==io::ErrorKind::BrokenPipe)
+        );
+    }
 }

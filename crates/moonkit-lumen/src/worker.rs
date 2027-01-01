@@ -44,13 +44,13 @@ const MAX_INPUT: u64 = 32 * 1024 * 1024;
 #[must_use = "Drain the writer after shutting down the runtime"]
 pub struct Shutdown {
     outcome: crate::Result<()>,
-    writer: std::thread::JoinHandle<()>,
+    writer: std::thread::JoinHandle<std::io::Result<()>>,
 }
 
 impl Shutdown {
     /// Wait for queued messages to reach the client and return the session result.
     pub fn finish(self) -> crate::Result<()> {
-        self.writer.join().map_err(|_| crate::Error::AgentEnded)?;
+        self.writer.join().map_err(|_| crate::Error::AgentEnded)??;
         self.outcome
     }
 }
