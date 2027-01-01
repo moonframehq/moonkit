@@ -74,6 +74,10 @@ off at the context limit produces an error.
 
 - GGUF builds require CMake, a C++ compiler and libclang. The default is zero
   GPU layers. The pinned llama.cpp bindings enable Metal on Apple Silicon.
+  If CMake finds Homebrew OpenSSL 4, set
+  `CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE` before the first build. The
+  pinned llama.cpp HTTP client is incompatible with OpenSSL 4. Moonkit
+  downloads models through reqwest with rustls.
   CUDA and Vulkan require an application build enabling the respective
   feature on the same version of `llama-cpp-2`. Check
   `detect_runtime_support().await` for available accelerators. Generation

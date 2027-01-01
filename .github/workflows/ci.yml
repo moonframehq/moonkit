@@ -47,6 +47,9 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test --locked --workspace --all-features
+        env:
+          # llama.cpp's unused HTTP client cannot compile with Homebrew OpenSSL 4.
+          CMAKE_DISABLE_FIND_PACKAGE_OpenSSL: ${{ runner.os == 'macOS' && 'TRUE' || 'FALSE' }}
       - name: moonkit-page in Chrome
         if: matrix.os == 'ubuntu-24.04'
         run: cargo test --locked --package moonkit-page --test browser -- --ignored
