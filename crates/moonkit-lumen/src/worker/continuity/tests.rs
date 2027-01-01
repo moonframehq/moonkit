@@ -10,6 +10,7 @@ async fn only_plain_followups_overlap_the_directory_sync() -> anyhow::Result<()>
     let answer = vec![ChatMessage::user("hello"), ChatMessage::assistant("hi")];
     let start = |state: &mut State| {
         Continuation(Mutex::new(Some(Pending {
+            images: HistoryImages::Included,
             path: path.clone(),
             durability: Default::default(),
             state: state.header(),
@@ -100,8 +101,9 @@ async fn failed_directory_sync_keeps_the_new_tool_checkpoint_and_stops_the_worke
     let path = dir.path().join("session.json");
     let state: State =
         serde_json::from_value(serde_json::json!({"cwd":"/work","version":1,"history":[]}))?;
-    let durability = std::sync::Arc::new(super::super::effects::Durability::failing());
+    let durability = Arc::new(super::super::effects::Durability::failing());
     let turn = Continuation(Mutex::new(Some(Pending {
+        images: HistoryImages::Included,
         path: path.clone(),
         state,
         durability: durability.clone(),
@@ -122,5 +124,55 @@ async fn failed_directory_sync_keeps_the_new_tool_checkpoint_and_stops_the_worke
         disk.checkpoint,
         guard.as_ref().and_then(|p| p.state.checkpoint.clone())
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn text_only_requests_keep_earlier_images_in_every_saved_checkpoint() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("session.json");
+    let note = "private settings\n";
+    let original = Arc::new(vec![ChatMessage::user_multimodal(vec![
+        ContentPart::Text(format!(
+            "<sheprd sum=\"{:016x}\">\n{note}</sheprd>\nbefore",
+            crate::context::checksum(note)
+        )),
+        ContentPart::Image {
+            media_type: "image/png".into(),
+            data: "eA==".into(),
+        },
+        ContentPart::Text("after".into()),
+    ])]);
+    let (mut request, images) = HistoryImages::omit(&original);
+    strip_notes(&mut request);
+    assert_eq!(
+        request[0],
+        ChatMessage::user_multimodal(vec![
+            ContentPart::Text("before".into()),
+            ContentPart::Text(OMITTED.into()),
+            ContentPart::Text("after".into()),
+        ])
+    );
+    let mut expected = original.as_ref().clone();
+    strip_notes(&mut expected);
+    let mut previous: State =
+        serde_json::from_value(serde_json::json!({"cwd":"/work","version":1,"history":[]}))?;
+    let turn = Continuation(Mutex::new(Some(Pending {
+        path: path.clone(),
+        state: previous.header(),
+        durability: Default::default(),
+        images,
+    })));
+    request.push(ChatMessage::user("new question"));
+    for step in [Step::Tools, Step::Answer(&mut previous)] {
+        request.push(ChatMessage::assistant("response"));
+        turn.save(request.clone(), step)
+            .await
+            .map_err(|_| anyhow::anyhow!(STORAGE))?;
+        let saved: State = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert_eq!(saved.history[0], expected[0]);
+        assert_eq!(saved.history[1..], request[1..]);
+        assert_ne!(request[0], expected[0]);
+    }
     Ok(())
 }

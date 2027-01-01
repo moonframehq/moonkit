@@ -2,7 +2,10 @@
 //! tool batches and successful answers to provider history. The interrupted
 //! transcript suffix is kept separately by journal.rs for display only.
 
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use {
     acp::v1 as wire,
@@ -16,9 +19,85 @@ pub(super) const STORAGE: &str =
     "Could not save the completed step. Check the workspace before repeating any tool actions.";
 pub(super) const INTERRUPTED: &str = "The previous turn stopped after using tools. Completed steps were saved. Check their results before repeating actions.";
 
+const OMITTED: &str = "[Earlier image omitted for this text-only model]";
+
+pub(super) enum HistoryImages {
+    Included,
+    Omitted(Arc<Vec<ChatMessage>>),
+}
+
+impl HistoryImages {
+    // Only the current prompt can receive separate vision consent. Keep
+    // historical image data out of both inference and summary requests.
+    pub(super) fn omit(source: &Arc<Vec<ChatMessage>>) -> (Vec<ChatMessage>, Self) {
+        let messages = source
+            .iter()
+            .map(|message| {
+                let ChatMessage::User {
+                    content: UserContent::Multimodal(parts),
+                    name,
+                } = message
+                else {
+                    return message.clone();
+                };
+                let parts = parts
+                    .iter()
+                    .map(|part| match part {
+                        ContentPart::Image { .. } => ContentPart::Text(OMITTED.into()),
+                        ContentPart::Text(_) => part.clone(),
+                    })
+                    .collect();
+                ChatMessage::User {
+                    content: UserContent::Multimodal(parts),
+                    name: name.clone(),
+                }
+            })
+            .collect();
+        (messages, Self::Omitted(Arc::clone(source)))
+    }
+
+    // The harness appends to the original prefix and compacts only its
+    // request copies. Restore just the image slots, never names or private
+    // notes removed when making the history portable across destinations.
+    fn restore(&self, history: &mut [ChatMessage]) -> Result<(), wire::Error> {
+        let Self::Omitted(source) = self else {
+            return Ok(());
+        };
+        for (index, message) in source.iter().enumerate() {
+            let ChatMessage::User {
+                content: UserContent::Multimodal(parts),
+                ..
+            } = message
+            else {
+                continue;
+            };
+            let Some(ChatMessage::User {
+                content: UserContent::Multimodal(saved),
+                ..
+            }) = history.get_mut(index)
+            else {
+                return Err(out::failure(STORAGE));
+            };
+            if saved.len() != parts.len() {
+                return Err(out::failure(STORAGE));
+            }
+            for (part, slot) in parts.iter().zip(saved) {
+                if let ContentPart::Image { .. } = part {
+                    if !matches!(slot, ContentPart::Text(text) if text == OMITTED) {
+                        return Err(out::failure(STORAGE));
+                    }
+                    slot.clone_from(part);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Pending {
+    images: HistoryImages,
     path: PathBuf,
-    durability: std::sync::Arc<super::effects::Durability>,
+    durability: Arc<super::effects::Durability>,
     state: State,
 }
 
@@ -37,6 +116,7 @@ impl Continuation {
         destination: Destination,
         choice: &str,
         scope: Option<String>,
+        images: HistoryImages,
     ) {
         // Keep only the small header until the first complete checkpoint.
         // The previous turn remains intact if this attempt fails early.
@@ -48,19 +128,25 @@ impl Continuation {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Pending {
+            images,
             path: session.path.clone(),
             durability: session.effects.durability.clone(),
             state,
         });
     }
 
-    async fn save(&self, history: Vec<ChatMessage>, step: Step<'_>) -> Result<bool, wire::Error> {
+    async fn save(
+        &self,
+        mut history: Vec<ChatMessage>,
+        step: Step<'_>,
+    ) -> Result<bool, wire::Error> {
         let (path, mut state, pipeline) = {
             let mut guard = self
                 .0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let pending = guard.as_mut().ok_or_else(wire::Error::internal_error)?;
+            pending.images.restore(&mut history)?;
             let mut state = pending.state.header();
             state.interrupted = matches!(step, Step::Tools);
             // A completed tool batch is a newer base than the last turn.

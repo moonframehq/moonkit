@@ -228,33 +228,6 @@ async fn authorize(
     Ok(destinations)
 }
 
-// Vision consent only covers the current prompt. Never re-submit historical
-// images to a second model, including when switching to a text-only fallback.
-fn text_history(message: &ChatMessage) -> ChatMessage {
-    use moonkit_llm::{ContentPart, UserContent};
-    let ChatMessage::User {
-        content: UserContent::Multimodal(parts),
-        name,
-    } = message
-    else {
-        return message.clone();
-    };
-    let mut text = String::new();
-    for part in parts {
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(match part {
-            ContentPart::Text(value) => value,
-            ContentPart::Image { .. } => "[Earlier image omitted for this text-only model]",
-        });
-    }
-    ChatMessage::User {
-        content: UserContent::Text(text),
-        name: name.clone(),
-    }
-}
-
 // The shared runner strips reasoning, tool metadata and provider wire IDs.
 // Sheprd also has private notes embedded in earlier user messages.
 fn portable(messages: &mut [ChatMessage]) {
@@ -391,10 +364,13 @@ pub(super) async fn complete(
             host.notice(format!("Trying fallback {index} · {}", destination.label()));
         }
         let vision = provider.supports_vision();
-        let mut messages = if vision {
-            session.state.history.as_ref().clone()
+        let (mut messages, images) = if vision {
+            (
+                session.state.history.as_ref().clone(),
+                super::continuity::HistoryImages::Included,
+            )
         } else {
-            session.state.history.iter().map(text_history).collect()
+            super::continuity::HistoryImages::omit(&session.state.history)
         };
         let scope = provider.history_scope();
         if session.state.history_origin.as_ref() != Some(destination)
@@ -402,8 +378,13 @@ pub(super) async fn complete(
         {
             portable(&mut messages);
         }
-        host.continuation
-            .begin(session, destination.clone(), &destination.choice, scope);
+        host.continuation.begin(
+            session,
+            destination.clone(),
+            &destination.choice,
+            scope,
+            images,
+        );
         let mut current = message.clone();
         if !vision {
             auxiliary::vision(host, &mut current, &mut extra_usage).await?;

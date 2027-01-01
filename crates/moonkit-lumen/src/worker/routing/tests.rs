@@ -109,25 +109,6 @@ fn only_typed_host_blocks_can_select_a_recovery_message() {
 }
 
 #[test]
-fn text_only_fallback_omits_historical_images_without_touching_the_current_prompt() {
-    use moonkit_llm::ContentPart;
-    let original = ChatMessage::user_multimodal(vec![
-        ContentPart::Text("before".into()),
-        ContentPart::Image {
-            media_type: "image/png".into(),
-            data: "eA==".into(),
-        },
-        ContentPart::Text("after".into()),
-    ]);
-    let history = [text_history(&original)];
-    assert_eq!(
-        history[0],
-        ChatMessage::user("before\n[Earlier image omitted for this text-only model]\nafter")
-    );
-    assert_ne!(history[0], original);
-}
-
-#[test]
 fn outer_deadline_marks_the_turn_interrupted() {
     assert_eq!(
         failure(Error::Timeout).data,
