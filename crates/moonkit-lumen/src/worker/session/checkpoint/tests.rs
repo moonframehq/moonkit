@@ -33,10 +33,10 @@ fn append(previous: &mut State, messages: Vec<ChatMessage>) -> State {
 #[test]
 fn only_exact_history_survives_reuse_and_headers_always_change() -> anyhow::Result<()> {
     let mut old = state()?;
-    old.history
+    std::sync::Arc::make_mut(&mut old.history)
         .push(ChatMessage::user("a quote \" and a newline\n🪐"));
-    old.history
-        .push(ChatMessage::assistant_with_tools(None, vec![ToolCall {
+    std::sync::Arc::make_mut(&mut old.history).push(ChatMessage::assistant_with_tools(None, vec![
+        ToolCall {
             id: "call-1".into(),
             name: "read_file".into(),
             arguments: json!({"path":"abc"}),
@@ -44,11 +44,12 @@ fn only_exact_history_survives_reuse_and_headers_always_change() -> anyhow::Resu
             metadata: Some(serde_json::from_value(
                 json!({"thought_signature":"private"}),
             )?),
-        }]));
-    old.history.push(ChatMessage::tool("call-1", "result"));
+        },
+    ]));
+    std::sync::Arc::make_mut(&mut old.history).push(ChatMessage::tool("call-1", "result"));
     old.interrupted = true;
     verify(&mut old)?;
-    let mut messages = old.history.clone();
+    let mut messages = old.history.as_ref().clone();
     messages.push(ChatMessage::assistant("reply"));
     let mut next = append(&mut old, messages);
     next.checkpoint = Some("changed".to_owned());
@@ -60,7 +61,7 @@ fn only_exact_history_survives_reuse_and_headers_always_change() -> anyhow::Resu
 
     // A cancelled save must leave the old checkpoint fully writable.
     verify(&mut old)?;
-    let mut sanitized = next.history.clone();
+    let mut sanitized = next.history.as_ref().clone();
     let ChatMessage::Assistant { tool_calls, .. } = &mut sanitized[2] else {
         anyhow::bail!("missing assistant");
     };
@@ -78,7 +79,7 @@ fn only_exact_history_survives_reuse_and_headers_always_change() -> anyhow::Resu
 fn large_attachments_stream_without_retaining_a_second_copy() -> anyhow::Result<()> {
     let mut old = state()?;
     verify(&mut old)?;
-    let mut messages = old.history.clone();
+    let mut messages = old.history.as_ref().clone();
     messages.push(ChatMessage::user_multimodal(vec![
         ContentPart::Image {
             media_type: "image/png".into(),
@@ -101,7 +102,7 @@ fn compare_growing_history_writes() -> anyhow::Result<()> {
     let mut full = Duration::ZERO;
     let mut incremental = Duration::ZERO;
     for i in 0..100 {
-        let mut messages = old.history.clone();
+        let mut messages = old.history.as_ref().clone();
         messages.push(ChatMessage::user(format!("question {i}")));
         messages.push(ChatMessage::assistant(format!(
             "answer {i} {}",

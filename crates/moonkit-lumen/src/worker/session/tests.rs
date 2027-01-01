@@ -104,3 +104,67 @@ fn choices_distinguish_provider_instances_and_exclude_disabled_models() {
         }));
     }
 }
+
+#[test]
+fn picker_keeps_a_late_selection_and_disambiguates_against_hidden_models() {
+    let snapshot = Snapshot {
+        providers: vec![Provider {
+            enabled: true,
+            ready: true,
+            endpoint: "local".into(),
+            models: (0..300)
+                .map(|i| Model {
+                    id: format!("model-{}", i % 299),
+                    choice: i.to_string(),
+                    enabled: true,
+                    ..Model::default()
+                })
+                .collect(),
+            ..Provider::default()
+        }],
+        ..Snapshot::default()
+    };
+    let picker = json!(choices(&snapshot, Some("299"), None, ToolMode::Auto));
+    assert_eq!(picker[0]["currentValue"], "299");
+    assert_eq!(picker[0]["options"].as_array().map(Vec::len), Some(256));
+    assert_eq!(picker[0]["options"][0]["value"], "299");
+    assert!(
+        picker[0]["options"][0]["name"]
+            .as_str()
+            .is_some_and(|s| s.contains("local"))
+    );
+}
+
+#[tokio::test]
+async fn selection_sync_failure_cannot_roll_back_a_published_model() -> anyhow::Result<()> {
+    use super::super::effects::{Durability, Effects};
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("session.json");
+    let mut effects = Effects::open(&path, Arc::new(tempfile::tempfile()?), OpenMode::New)
+        .map_err(|_| anyhow::anyhow!("open"))?;
+    effects.durability = Arc::new(Durability::failing());
+    let state: State =
+        serde_json::from_value(json!({"cwd":"/work","version":1,"history":[],"choice":"old"}))?;
+    let mut session = Session {
+        resumed: false,
+        sync_after_reply: false,
+        id: "id".into(),
+        profile: "simple",
+        servers: vec![],
+        builtins: None,
+        jobs: None,
+        circuits: Default::default(),
+        circuit_revision: None,
+        path: path.clone(),
+        state,
+        effects: Arc::new(effects),
+    };
+    let mut candidate = session.state.clone();
+    candidate.choice = Some("new".into());
+    assert!(session.save(candidate).await.is_err());
+    assert!(session.effects.durability.failed());
+    let disk: State = serde_json::from_slice(&std::fs::read(path)?)?;
+    assert_eq!(disk.choice.as_deref(), Some("new"));
+    assert_eq!(session.state.choice, disk.choice);
+    Ok(())
+}

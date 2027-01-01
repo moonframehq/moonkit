@@ -9,6 +9,7 @@ fn renewed_grants_explain_why_identical_labels_require_consent() {
     let old = Destination {
         choice: "first".into(),
         provider: "provider".into(),
+        grant: None,
         kind: "custom".into(),
         alias: "Work".into(),
         endpoint: "https://example.org/v1".into(),
@@ -17,6 +18,10 @@ fn renewed_grants_explain_why_identical_labels_require_consent() {
     let mut new = old.clone();
     new.choice = "second".into();
     assert_eq!(old.label(), new.label());
+    assert!(new.transfer_question(Some(&old)).contains("account"));
+    new.choice.clone_from(&old.choice);
+    new.grant = Some(providers::Grant::Key(uuid::Uuid::nil()));
+    assert_ne!(old, new);
     assert!(new.transfer_question(Some(&old)).contains("account"));
     new.model = "vision".into();
     assert!(new.transfer_question(Some(&old)).contains("new model"));
@@ -101,4 +106,31 @@ fn only_typed_host_blocks_can_select_a_recovery_message() {
     assert_eq!(failure(blocked).message, super::super::effects::UNCERTAIN);
     let spoof = Error::Blocked(super::super::effects::UNCERTAIN.into());
     assert_eq!(failure(spoof).message, CHANGED);
+}
+
+#[test]
+fn text_only_fallback_omits_historical_images_without_touching_the_current_prompt() {
+    use moonkit_llm::ContentPart;
+    let original = ChatMessage::user_multimodal(vec![
+        ContentPart::Text("before".into()),
+        ContentPart::Image {
+            media_type: "image/png".into(),
+            data: "eA==".into(),
+        },
+        ContentPart::Text("after".into()),
+    ]);
+    let history = [text_history(&original)];
+    assert_eq!(
+        history[0],
+        ChatMessage::user("before\n[Earlier image omitted for this text-only model]\nafter")
+    );
+    assert_ne!(history[0], original);
+}
+
+#[test]
+fn outer_deadline_marks_the_turn_interrupted() {
+    assert_eq!(
+        failure(Error::Timeout).data,
+        Some(json!({"sheprd_moltis_interrupted":true}))
+    );
 }

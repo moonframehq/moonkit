@@ -20,12 +20,7 @@ use std::{
     time::Duration,
 };
 
-use {
-    acp::v1 as wire,
-    moonkit_llm::ReasoningEffort,
-    serde_json::{Value, json},
-    tokio::sync::mpsc,
-};
+use {acp::v1 as wire, moonkit_llm::ReasoningEffort, serde_json::Value, tokio::sync::mpsc};
 
 use crate::{
     harness::{out, steer},
@@ -34,7 +29,11 @@ use crate::{
 };
 
 pub use session::inventory;
-use {host::Host, output::Outbox, session::Session};
+use {
+    host::Host,
+    output::Outbox,
+    session::{OpenMode, Session},
+};
 
 type Response = Result<Value, wire::Error>;
 const MAX_INPUT: u64 = 32 * 1024 * 1024;
@@ -131,7 +130,11 @@ async fn serve(mut input: mpsc::Receiver<Inbound>, output: Outbox) -> crate::Res
                 out::initialized()
             },
             "session/new" | "session/load" if initialized && active.is_none() => {
-                Session::open(params, method == "session/load", &output)
+                let mode = match method.as_str() {
+                    "session/load" => OpenMode::Resume,
+                    _ => OpenMode::New,
+                };
+                Session::open(params, mode, &output)
                     .await
                     .map(|(session, result)| {
                         active = Some(session);
@@ -146,7 +149,7 @@ async fn serve(mut input: mpsc::Receiver<Inbound>, output: Outbox) -> crate::Res
                 if method == "session/prompt" {
                     prompt(session, params, &mut input, &output).await
                 } else {
-                    session.choose(params, method == "session/set_model")
+                    session.choose(params, method == "session/set_model").await
                 }
             },
             _ => Err(wire::Error::method_not_found()),
@@ -162,6 +165,12 @@ async fn serve(mut input: mpsc::Receiver<Inbound>, output: Outbox) -> crate::Res
             journal::sync_parent(&session.path)?;
         }
         sent?;
+        if active
+            .as_ref()
+            .is_some_and(|s| s.effects.durability.failed())
+        {
+            return Err(crate::Error::AgentEnded);
+        }
         if cfg!(all(target_os = "linux", target_env = "gnu")) && method == "session/prompt" {
             trim_pending = true;
         }
@@ -212,7 +221,7 @@ async fn prompt(
         host.notice(continuity::INTERRUPTED);
     }
     host.finish(session);
-    result
+    result.map_err(|error| host.interrupted(error, saved))
 }
 
 async fn drive(
@@ -230,7 +239,7 @@ async fn drive(
             incoming = input.recv() => match incoming {
                 Some(Inbound::Response {id, result}) => {
                     if host.answer(id, &result).is_break() {
-                        break Ok(json!({"stopReason":"cancelled"}));
+                        break host.cancelled_response();
                     }
                 }
                 Some(Inbound::Notification { method, params }) if method == crate::project::STOP_METHOD => {
@@ -243,7 +252,7 @@ async fn drive(
                 }
                 Some(Inbound::Notification { method, params })
                     if method == "session/cancel" && params["sessionId"] == host.id => {
-                        break Ok(json!({"stopReason":"cancelled"}));
+                        break host.cancelled_response();
                     }
                 Some(Inbound::Request { id, method, params }) => {
                     let result = if method == steer::METHOD {

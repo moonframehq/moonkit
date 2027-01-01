@@ -33,3 +33,22 @@ fn only_a_current_permission_cancellation_stops_the_turn() -> anyhow::Result<()>
     assert_eq!(result.try_recv(), Err(oneshot::error::TryRecvError::Closed));
     Ok(())
 }
+
+#[test]
+fn exposed_output_holds_the_queue_and_title_cancellation_keeps_the_committed_answer() {
+    let output = Outbox::closed();
+    let host = Host::new("test", Path::new("."), &output);
+    assert!(
+        host.interrupted(out::failure("setup"), false)
+            .data
+            .is_none()
+    );
+    host.text("partial".into());
+    assert_eq!(
+        host.interrupted(out::failure("save"), false).data,
+        Some(json!({"sheprd_moltis_interrupted":true}))
+    );
+    let answer = json!({"stopReason":"end_turn","usage":{"totalTokens":42},"_meta":{"sheprd.model":"model"}});
+    assert!(host.committed.set(answer.clone()).is_ok());
+    assert_eq!(host.cancelled_response().ok(), Some(answer));
+}

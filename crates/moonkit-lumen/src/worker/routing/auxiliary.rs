@@ -55,16 +55,22 @@ impl Host<'_> {
                     "{question}\nDestination · {}\nOne request, no tools or fallback.",
                     destination.label()
                 ),
-                false,
+                host::ConsentScope::Once,
             )
             .await
         {
             return Err(blocked());
         }
         revision.check().await?;
-        let resolved = providers::resolve(revision.profile, Some(&destination.choice))
+        let resolved = providers::resolve(revision.profile, &destination.choice, revision.policy)
             .await
-            .map_err(|_| blocked())?;
+            .map_err(|error| {
+                if matches!(error, providers::Error::Stale) {
+                    Block::Changed.into()
+                } else {
+                    blocked()
+                }
+            })?;
         if resolved.choice != destination.choice
             || resolved.model != destination.model
             || resolved.provider.id() != destination.model

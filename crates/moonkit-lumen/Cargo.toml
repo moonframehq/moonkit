@@ -36,6 +36,7 @@ worker = [
     "dep:url",
     "dep:uuid",
     "dep:zeroize",
+    "serde/rc",
 ]
 local = ["worker", "dep:async-stream", "dep:futures-util", "dep:moonkit-local", "moonkit-provider-setup/local-models"]
 

@@ -60,6 +60,12 @@ impl Drop for Pending<'_, '_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ConsentScope {
+    Once,
+    Chat,
+}
+
 pub(super) struct Host<'a> {
     pub(super) resumed: bool,
     pub(super) id: &'a str,
@@ -83,6 +89,8 @@ pub(super) struct Host<'a> {
     pub(super) continuation: super::continuity::Continuation,
     pub(super) revision: OnceLock<Arc<super::routing::Revision>>,
     pub(super) answered: AtomicBool,
+    exposed: AtomicBool,
+    pub(super) committed: OnceLock<Value>,
     servers: OnceLock<mcp::Tools>,
     window: AtomicU64,
     streamed: AtomicBool,
@@ -111,6 +119,8 @@ impl<'a> Host<'a> {
             continuation: Default::default(),
             revision: OnceLock::new(),
             answered: AtomicBool::new(false),
+            exposed: AtomicBool::new(false),
+            committed: OnceLock::new(),
             servers: OnceLock::new(),
             window: AtomicU64::new(0),
             streamed: AtomicBool::new(false),
@@ -158,7 +168,28 @@ impl<'a> Host<'a> {
         schemas
     }
 
+    pub(super) fn cancelled_response(&self) -> Response {
+        Ok(self
+            .committed
+            .get()
+            .cloned()
+            .unwrap_or_else(|| json!({"stopReason":"cancelled"})))
+    }
+
+    pub(super) fn interrupted(&self, error: wire::Error, saved: bool) -> wire::Error {
+        if self.committed.get().is_none()
+            && (saved
+                || self.exposed.load(Ordering::Relaxed)
+                || self.answered.load(Ordering::Relaxed)
+                || self.effects.as_ref().is_some_and(|e| e.pending()))
+        {
+            return error.data(json!({"sheprd_moltis_interrupted":true}));
+        }
+        error
+    }
+
     fn text(&self, text: String) {
+        self.exposed.store(true, Ordering::Relaxed);
         let Out { method, params } = out::chunk(self.id, false, &text, None);
         if self
             .output
@@ -380,37 +411,24 @@ impl<'a> Host<'a> {
         ));
     }
 
-    pub(super) async fn confirm_scope(&self, title: String, route: bool) -> bool {
+    pub(super) async fn confirm_scope(&self, title: String, scope: ConsentScope) -> bool {
         let id = Uuid::new_v4().to_string();
         let fields = wire::ToolCallUpdateFields::new()
             .title(title.clone())
             .content(vec![out::text(&title)]);
         let call = self.call_id(&id, "confirm_route", &Value::Null);
         let allow = self
-            .ask(
-                wire::ToolCallUpdate::new(call, fields),
-                if route {
-                    "Allow for this chat"
-                } else {
-                    "Allow once"
-                },
-            )
+            .ask(wire::ToolCallUpdate::new(call, fields), match scope {
+                ConsentScope::Chat => "Allow for this chat",
+                ConsentScope::Once => "Allow once",
+            })
             .await;
-        self.end(
-            &id,
-            allow,
-            if !route {
-                if allow {
-                    "Request approved"
-                } else {
-                    "Request declined"
-                }
-            } else if allow {
-                "Destinations approved for this chat"
-            } else {
-                "Destinations declined"
-            },
-        );
+        self.end(&id, allow, match (scope, allow) {
+            (ConsentScope::Once, true) => "Request approved",
+            (ConsentScope::Once, false) => "Request declined",
+            (ConsentScope::Chat, true) => "Destinations approved for this chat",
+            (ConsentScope::Chat, false) => "Destinations declined",
+        });
         allow
     }
 
@@ -520,6 +538,7 @@ impl moonkit_harness::Host for Host<'_> {
             RunnerEvent::ThinkingText(text) => (true, text),
             other => return self.event(other),
         };
+        self.exposed.store(true, Ordering::Relaxed);
         let Out { method, params } = out::chunk(self.id, thought, &text, None);
         let delta = if thought {
             None
@@ -562,7 +581,10 @@ impl moonkit_harness::Host for Host<'_> {
             {
                 self.text(text);
             },
-            E::ThinkingText(text) => self.emit(out::chunk(self.id, true, &text, None)),
+            E::ThinkingText(text) => {
+                self.exposed.store(true, Ordering::Relaxed);
+                self.emit(out::chunk(self.id, true, &text, None));
+            },
             E::ToolCallStart {
                 id,
                 name,

@@ -11,15 +11,17 @@ async fn only_plain_followups_overlap_the_directory_sync() -> anyhow::Result<()>
     let start = |state: &mut State| {
         Continuation(Mutex::new(Some(Pending {
             path: path.clone(),
+            durability: Default::default(),
             state: state.header(),
         })))
     };
     for (warm, interrupted) in [(false, false), (true, false), (true, true)] {
-        previous.history = if warm {
+        previous.history = (if warm {
             answer.clone()
         } else {
             vec![]
-        };
+        })
+        .into();
         previous.interrupted = interrupted;
         let turn = start(&mut previous);
         let deferred = turn
@@ -28,7 +30,7 @@ async fn only_plain_followups_overlap_the_directory_sync() -> anyhow::Result<()>
             .map_err(|_| anyhow::anyhow!(STORAGE))?;
         assert_eq!(deferred, warm && !interrupted);
         let saved: State = serde_json::from_slice(&std::fs::read(&path)?)?;
-        assert_eq!(saved.history, answer);
+        assert_eq!(*saved.history, answer);
         if deferred {
             super::super::journal::sync_parent(&path)?;
         }
@@ -89,4 +91,36 @@ fn only_verified_sheprd_prefixes_are_removed_from_portable_history() {
         ChatMessage::user_multimodal(vec![ContentPart::Text("next".into())])
     );
     assert_eq!(messages[2], ChatMessage::user(literal));
+}
+
+#[tokio::test]
+async fn failed_directory_sync_keeps_the_new_tool_checkpoint_and_stops_the_worker()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("session.json");
+    let state: State =
+        serde_json::from_value(serde_json::json!({"cwd":"/work","version":1,"history":[]}))?;
+    let durability = std::sync::Arc::new(super::super::effects::Durability::failing());
+    let turn = Continuation(Mutex::new(Some(Pending {
+        path: path.clone(),
+        state,
+        durability: durability.clone(),
+    })));
+    assert!(
+        turn.checkpoint(&[ChatMessage::user("after tool")])
+            .await
+            .is_err()
+    );
+    assert!(durability.failed());
+    let disk: State = serde_json::from_slice(&std::fs::read(path)?)?;
+    assert!(disk.interrupted);
+    let guard = turn
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(
+        disk.checkpoint,
+        guard.as_ref().and_then(|p| p.state.checkpoint.clone())
+    );
+    Ok(())
 }

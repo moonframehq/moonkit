@@ -18,6 +18,7 @@ pub(super) const INTERRUPTED: &str = "The previous turn stopped after using tool
 
 struct Pending {
     path: PathBuf,
+    durability: std::sync::Arc<super::effects::Durability>,
     state: State,
 }
 
@@ -48,6 +49,7 @@ impl Continuation {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Pending {
             path: session.path.clone(),
+            durability: session.effects.durability.clone(),
             state,
         });
     }
@@ -87,8 +89,13 @@ impl Continuation {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let pending = guard.as_mut().ok_or_else(wire::Error::internal_error)?;
-        Session::publish(&pending.path, file?, pipeline)?;
-        pending.state = state;
+        pending.state.publish(&pending.path, file?, state)?;
+        if !pipeline {
+            pending
+                .durability
+                .sync(&pending.path)
+                .map_err(|_| out::failure(STORAGE))?;
+        }
         Ok(pipeline)
     }
 

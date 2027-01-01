@@ -20,7 +20,7 @@ use {
     tempfile::NamedTempFile,
 };
 
-use super::{Host, out};
+use super::{Host, out, session::OpenMode};
 
 const LIMIT: usize = 16 * 1024;
 const MAX_ACTIONS: usize = 64;
@@ -64,7 +64,46 @@ pub(super) struct Lease {
     _lock: Arc<File>,
 }
 
+/// A rename cannot be rolled back in memory. Stop serving requests if
+/// its durability cannot be established, including during recovery.
+#[derive(Default)]
+pub(super) struct Durability {
+    failed: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    pub(super) fail_sync: bool,
+}
+
+impl Durability {
+    pub(super) fn failed(&self) -> bool {
+        self.failed.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn flush(&self, path: &Path) -> std::io::Result<()> {
+        #[cfg(test)]
+        if self.fail_sync {
+            return Err(std::io::Error::other("injected directory sync failure"));
+        }
+        super::journal::sync_parent(path)
+    }
+
+    #[cfg(test)]
+    pub(super) fn failing() -> Self {
+        Self {
+            fail_sync: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn sync(&self, path: &Path) -> std::io::Result<()> {
+        self.flush(path).inspect_err(|_| {
+            self.failed
+                .store(true, std::sync::atomic::Ordering::Release)
+        })
+    }
+}
+
 pub(super) struct Effects {
+    pub(super) durability: Arc<Durability>,
     normal: PathBuf,
     paused: PathBuf,
     marker: PathBuf,
@@ -77,11 +116,11 @@ fn unavailable<T>(_: T) -> wire::Error {
 }
 
 impl Effects {
-    pub(super) fn open(path: &Path, lock: Arc<File>, load: bool) -> Result<Self, wire::Error> {
+    pub(super) fn open(path: &Path, lock: Arc<File>, mode: OpenMode) -> Result<Self, wire::Error> {
         let paused = path.with_extension("paused");
         let marker = path.with_extension("pending");
         let mut batch = Batch::default();
-        if load && !private_file::check_existing(path).map_err(unavailable)? {
+        if mode == OpenMode::Resume && !private_file::check_existing(path).map_err(unavailable)? {
             if !private_file::check_existing(&paused).map_err(unavailable)?
                 || !private_file::check_existing(&marker).map_err(unavailable)?
             {
@@ -105,6 +144,7 @@ impl Effects {
         }
         Ok(Self {
             normal: path.into(),
+            durability: Default::default(),
             paused,
             marker,
             batch: Mutex::new(batch),
@@ -260,8 +300,12 @@ impl Effects {
         if !host.review_effects(question).await {
             return Err(out::failure("Recovery paused. No message was sent."));
         }
+        self.acknowledge()
+    }
+
+    fn acknowledge(&self) -> Result<(), wire::Error> {
         fs::rename(&self.paused, &self.normal).map_err(unavailable)?;
-        super::journal::sync_parent(&self.normal).map_err(unavailable)?;
+        self.durability.sync(&self.normal).map_err(unavailable)?;
         self.checkpointed();
         Ok(())
     }

@@ -38,11 +38,43 @@ use {
     zeroize::Zeroizing,
 };
 
-pub(crate) use worker::with_session;
-use {
-    error::{Error, Result},
-    store::Host,
-};
+pub(crate) use {error::Error, worker::with_session};
+use {error::Result, store::Host};
+
+/// Binds all choices, endpoints, provider kinds and credential slots to
+/// the exact settings document read for consent, even across external edits.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Policy([u8; 32]);
+
+// The opaque credential generation is safe to keep in a private session.
+// A replacement under the same model ID still requires fresh consent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Grant {
+    Key(uuid::Uuid),
+    OAuth(uuid::Uuid),
+}
+
+pub(crate) struct Approval {
+    pub snapshot: Snapshot,
+    state: Arc<settings::Settings>,
+}
+
+impl Approval {
+    pub(crate) fn policy(&self) -> Policy {
+        self.state.policy
+    }
+
+    pub(crate) fn grant(&self, provider: &str) -> Option<Grant> {
+        let account = self.state.account(provider).ok()?;
+        account.slot.map(|slot| {
+            if account.oauth {
+                Grant::OAuth(slot)
+            } else {
+                Grant::Key(slot)
+            }
+        })
+    }
+}
 
 pub(crate) struct Resolved {
     pub provider: Arc<dyn LlmProvider>,
@@ -56,28 +88,44 @@ pub(crate) struct Resolved {
 /// Only use the primary's direct list, after confirming the destinations.
 /// Recheck the revision after resolving and before dispatch.
 pub(crate) fn snapshot(profile: &str) -> Result<Snapshot> {
+    Ok(approval(profile)?.snapshot)
+}
+
+pub(crate) fn approval(profile: &str) -> Result<Approval> {
     let host = Host::new(profile)?;
     let state = host.current()?;
     worker::invalidate(&host, state.revision);
-    Ok(state.worker_snapshot(profile))
+    Ok(Approval {
+        snapshot: state.worker_snapshot(profile),
+        state,
+    })
 }
 
 /// Keep all checks on the same private file and profile as resolution.
 /// Safe from a blocking thread with no worker task-local state.
-pub(crate) fn revision(profile: &str) -> Result<u64> {
-    Ok(Host::new(profile)?.current()?.revision)
+pub(crate) fn policy(profile: &str) -> Result<Policy> {
+    Ok(Host::new(profile)?.current()?.policy)
 }
 
 /// Resolve the exact saved choice on each turn. Never reinterpret an
 /// unknown or removed choice as permission to use a different endpoint.
-pub(crate) async fn resolve(profile: &str, choice: Option<&str>) -> Result<Resolved> {
+pub(crate) async fn resolve(profile: &str, choice: &str, policy: Policy) -> Result<Resolved> {
     // Host construction reads environment only. Offload the actual file I/O.
-    resolve_on(Host::new(profile)?, choice).await
+    resolve_checked(Host::new(profile)?, Some(choice), policy).await
 }
 
+#[cfg(test)]
 async fn resolve_on(host: Host, choice: Option<&str>) -> Result<Resolved> {
+    let policy = host.current()?.policy;
+    resolve_checked(host, choice, policy).await
+}
+
+async fn resolve_checked(host: Host, choice: Option<&str>, policy: Policy) -> Result<Resolved> {
     let reader = host.clone();
     let state = tokio::task::spawn_blocking(move || reader.current()).await??;
+    if state.policy != policy {
+        return Err(Error::Stale);
+    }
     let (account, model) = state.resolve(choice)?;
     let provider: Arc<dyn LlmProvider> = if account.local.is_some() {
         local::resolve(&host, account).await?
@@ -91,8 +139,13 @@ async fn resolve_on(host: Host, choice: Option<&str>) -> Result<Resolved> {
             model,
         )?)
     };
-    let revision = state.revision;
-    tokio::task::spawn_blocking(move || host.current()?.check(revision)).await??;
+    if tokio::task::spawn_blocking(move || host.current())
+        .await??
+        .policy
+        != policy
+    {
+        return Err(Error::Stale);
+    }
     Ok(Resolved {
         provider,
         choice: model.choice.clone(),

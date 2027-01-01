@@ -82,22 +82,18 @@ fn choices(
     for (provider, model) in &models {
         *counts.entry((&provider.alias, &model.id)).or_insert(0usize) += 1;
     }
-    let mut choices: Vec<_> = models
-        .into_iter()
-        .map(|(p, m)| {
-            let mut name = format!("{} · {}", p.alias, m.id);
-            if counts[&(&p.alias, &m.id)] > 1 {
-                name.push_str(&format!(" · {}", p.endpoint));
-            }
-            (m.choice.clone(), name, Some(p.endpoint.clone()))
-        })
-        .collect();
     if let Some(index) = selected
         && index >= 256
     {
-        choices.swap(0, index);
+        models.swap(0, index);
     }
-    choices.truncate(256);
+    let choices = models.into_iter().take(256).map(|(p, m)| {
+        let mut name = format!("{} · {}", p.alias, m.id);
+        if counts[&(&p.alias, &m.id)] > 1 {
+            name.push_str(&format!(" · {}", p.endpoint));
+        }
+        (m.choice.clone(), name, Some(p.endpoint.clone()))
+    });
     let efforts = std::iter::once(("default".into(), "Default".into(), None)).chain(
         ReasoningEffort::ALL
             .iter()
@@ -170,10 +166,21 @@ pub(super) struct State {
     pub(super) title: Option<String>,
     #[serde(skip)]
     encoded: checkpoint::Prefix,
-    pub(super) history: Vec<ChatMessage>,
+    pub(super) history: Arc<Vec<ChatMessage>>,
 }
 
 impl State {
+    pub(super) fn publish(
+        &mut self,
+        path: &Path,
+        file: tempfile::NamedTempFile,
+        candidate: Self,
+    ) -> Result<(), wire::Error> {
+        file.persist(path).map_err(storage_error)?;
+        *self = candidate;
+        Ok(())
+    }
+
     // A legacy or compacted record can hold just one message. Only the
     // built-in startup instructions are safe to send without a grant.
     pub(super) fn has_history(&self) -> bool {
@@ -192,7 +199,7 @@ pub(super) struct Session {
     pub(super) state: State,
     pub(super) jobs: Option<super::jobs::Jobs>,
     pub(super) circuits: moonkit_harness::CircuitBreakers,
-    pub(super) circuit_revision: Option<u64>,
+    pub(super) circuit_revision: Option<providers::Policy>,
     pub(super) path: PathBuf,
     pub(super) effects: Arc<super::effects::Effects>,
 }
@@ -201,12 +208,42 @@ fn storage_error<T>(_: T) -> wire::Error {
     out::failure("Could not open or save the private Lumen session")
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum OpenMode {
+    New,
+    Resume,
+}
+
 impl Session {
     pub(super) async fn open(
         params: Value,
-        load: bool,
+        mode: OpenMode,
         output: &Outbox,
     ) -> Result<(Self, Value), wire::Error> {
+        let outbox = output.clone();
+        let (mut session, result, recovered) = tokio::task::spawn_blocking(move || {
+            let (session, result) = Self::prepare(params, mode, &outbox)?;
+            let recovered = match mode {
+                OpenMode::Resume => Some(super::journal::load(&session)),
+                OpenMode::New => None,
+            };
+            Ok::<_, wire::Error>((session, result, recovered))
+        })
+        .await
+        .map_err(storage_error)??;
+        match recovered {
+            Some(journal) => session.replay(output, journal).await?,
+            None => session.save(session.state.clone()).await?,
+        }
+        Ok((session, result))
+    }
+
+    fn prepare(
+        params: Value,
+        mode: OpenMode,
+        output: &Outbox,
+    ) -> Result<(Self, Value), wire::Error> {
+        let load = mode == OpenMode::Resume;
         let profile = profile()?;
         let id = if load {
             let raw = params["sessionId"]
@@ -238,7 +275,7 @@ impl Session {
         lock.try_lock()
             .map_err(|_| out::failure("This Lumen session is already open"))?;
         let lock = Arc::new(lock);
-        let effects = Arc::new(super::effects::Effects::open(&path, lock.clone(), load)?);
+        let effects = Arc::new(super::effects::Effects::open(&path, lock.clone(), mode)?);
         let state = if load {
             let saved_path = effects.current_path();
             if !private_file::check_existing(saved_path).map_err(storage_error)? {
@@ -281,7 +318,7 @@ impl Session {
                 mode: ToolMode::Auto,
                 title: None,
                 encoded: Default::default(),
-                history: vec![ChatMessage::system(instructions())],
+                history: Arc::new(vec![ChatMessage::system(instructions())]),
             }
         };
         let jobs = match super::jobs::Jobs::open(
@@ -305,7 +342,7 @@ impl Session {
                 None
             },
         };
-        let mut session = Self {
+        let session = Self {
             resumed: load,
             sync_after_reply: false,
             jobs,
@@ -319,19 +356,22 @@ impl Session {
             path,
             effects,
         };
-        let result = out::opened(&session.id, None, &session.options()?)?;
-        if load {
-            session.replay(output).await?;
-        } else {
-            session.save()?;
-        }
+        let snapshot = providers::snapshot(session.profile).map_err(storage_error)?;
+        let result = out::opened(&session.id, None, &session.options(&snapshot))?;
         Ok((session, result))
     }
 
-    pub(super) fn save(&mut self) -> Result<(), wire::Error> {
-        let path = self.effects.current_path();
-        let staged = Self::stage(path, &mut self.state)?;
-        Self::publish(path, staged, false)
+    pub(super) async fn save(&mut self, mut candidate: State) -> Result<(), wire::Error> {
+        let path = self.effects.current_path().to_owned();
+        let (file, candidate, path) = tokio::task::spawn_blocking(move || {
+            (Self::stage(&path, &mut candidate), candidate, path)
+        })
+        .await
+        .map_err(storage_error)?;
+        // Cancellation can only abandon a staging file. After rename the
+        // session owns the new state even if syncing the directory fails.
+        self.state.publish(&path, file?, candidate)?;
+        self.effects.durability.sync(&path).map_err(storage_error)
     }
 
     pub(super) fn stage(
@@ -352,21 +392,9 @@ impl Session {
         Ok(file)
     }
 
-    pub(super) fn publish(
-        path: &Path,
-        file: tempfile::NamedTempFile,
-        sync_after_reply: bool,
-    ) -> Result<(), wire::Error> {
-        file.persist(path).map_err(storage_error)?;
-        if !sync_after_reply {
-            super::journal::sync_parent(path).map_err(storage_error)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn options(&self) -> Result<Vec<wire::SessionConfigOption>, wire::Error> {
+    pub(super) fn options(&self, snapshot: &Snapshot) -> Vec<wire::SessionConfigOption> {
         let mut options = choices(
-            &providers::snapshot(self.profile).map_err(storage_error)?,
+            snapshot,
             self.state.choice.as_deref(),
             self.state.effort,
             self.state.mode,
@@ -377,10 +405,15 @@ impl Session {
             "Refresh models",
             false,
         ));
-        Ok(options)
+        options
     }
 
-    pub(super) fn choose(&mut self, params: Value, legacy: bool) -> Response {
+    pub(super) async fn choose(&mut self, params: Value, legacy: bool) -> Response {
+        let profile = self.profile;
+        let snapshot = tokio::task::spawn_blocking(move || providers::snapshot(profile))
+            .await
+            .map_err(storage_error)?
+            .map_err(storage_error)?;
         if !legacy && params["configId"] == REFRESH {
             let request: wire::SetSessionConfigOptionRequest =
                 serde_json::from_value(params).map_err(|_| wire::Error::invalid_params())?;
@@ -390,7 +423,7 @@ impl Session {
             ) {
                 return Err(wire::Error::invalid_params());
             }
-            return Ok(json!({"configOptions":self.options()?}));
+            return Ok(json!({"configOptions":self.options(&snapshot)}));
         }
         let (key, value) = if legacy {
             (
@@ -403,15 +436,9 @@ impl Session {
         } else {
             out::chosen(params).ok_or_else(wire::Error::invalid_params)?
         };
-        let old = (
-            self.state.choice.clone(),
-            self.state.route.clone(),
-            self.state.effort,
-            self.state.mode,
-        );
+        let mut candidate = self.state.clone();
         match key.as_str() {
             "model" => {
-                let snapshot = providers::snapshot(self.profile).map_err(storage_error)?;
                 if !snapshot
                     .providers
                     .iter()
@@ -424,43 +451,38 @@ impl Session {
                 {
                     return Err(out::failure("The selected model is unavailable"));
                 }
-                if self.state.choice.as_ref() != Some(&value) {
-                    self.state.route.clear();
-                    self.state.choice = Some(value);
-                    self.state.effort = None;
+                if candidate.choice.as_ref() != Some(&value) {
+                    candidate.route.clear();
+                    candidate.choice = Some(value);
+                    candidate.effort = None;
                 }
             },
             "tools" => {
-                self.state.mode = TOOLS
+                candidate.mode = TOOLS
                     .iter()
                     .find(|(_, key, _)| *key == value)
                     .map(|(mode, ..)| *mode)
                     .ok_or_else(wire::Error::invalid_params)?
             },
-            "reasoning" if value == "default" => self.state.effort = None,
+            "reasoning" if value == "default" => candidate.effort = None,
             "reasoning" => {
-                self.state.effort = Some(
+                candidate.effort = Some(
                     ReasoningEffort::try_from(value.as_str())
                         .map_err(|_| wire::Error::invalid_params())?,
                 )
             },
             _ => return Err(wire::Error::invalid_params()),
         }
-        if let Err(error) = self.save() {
-            (
-                self.state.choice,
-                self.state.route,
-                self.state.effort,
-                self.state.mode,
-            ) = old;
-            return Err(error);
-        }
-        Ok(json!({"configOptions":self.options()?}))
+        self.save(candidate).await?;
+        Ok(json!({"configOptions":self.options(&snapshot)}))
     }
 
-    async fn replay(&self, output: &Outbox) -> Result<(), wire::Error> {
+    async fn replay(
+        &self,
+        output: &Outbox,
+        recovered: std::io::Result<Option<super::journal::Recovered>>,
+    ) -> Result<(), wire::Error> {
         let host = Host::new(&self.id, &self.state.cwd, output);
-        let recovered = super::journal::load(self);
         let suffix = recovered.as_ref().ok().and_then(Option::as_ref);
         let prompt = suffix.and_then(|r| r.prompt.as_ref());
         for message in self.state.history.iter().chain(prompt) {

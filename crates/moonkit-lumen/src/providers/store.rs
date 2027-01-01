@@ -89,6 +89,7 @@ impl Host {
         if state.version != VERSION {
             return Err(Error::Protocol);
         }
+        state.policy = super::Policy(Sha256::digest(bytes).into());
         state.validate_local()?;
         state.validate_routes()?;
         state.clear_stale_auxiliary(&self.profile);

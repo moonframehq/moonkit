@@ -39,7 +39,7 @@ impl State {
         } else {
             Prefix::default()
         };
-        self.history = history;
+        self.history = history.into();
     }
 
     pub(super) fn write_checkpoint(&mut self, file: &mut std::fs::File) -> io::Result<()> {

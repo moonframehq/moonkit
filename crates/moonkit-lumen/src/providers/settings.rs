@@ -17,6 +17,8 @@ use super::{
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Settings {
+    #[serde(skip)]
+    pub policy: super::Policy,
     pub version: u8,
     pub revision: u64,
     pub accounts: Vec<Account>,
@@ -34,6 +36,7 @@ pub(super) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            policy: Default::default(),
             version: VERSION,
             revision: 0,
             accounts: Vec::new(),

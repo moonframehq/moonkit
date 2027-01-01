@@ -170,3 +170,28 @@ async fn warm_https_resolution_still_reads_the_current_credential_and_rejects_re
     .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn approval_rejects_external_edits_even_with_the_same_revision_and_choice()
+-> anyhow::Result<()> {
+    let root = TempDir::new()?;
+    let host = host(&root, "sheprd");
+    let mut settings = seed(&host, 1, false).await?;
+    let approved = host.current()?.policy;
+    let choice = settings.default_choice.as_deref();
+    let path = host.dir.join("settings.json");
+    settings.accounts[0].provider.endpoint = "http://127.0.0.1:19101/v1".into();
+    std::fs::write(&path, serde_json::to_vec(&settings)?)?;
+    assert!(matches!(
+        resolve_checked(host.clone(), choice, approved).await,
+        Err(Error::Stale)
+    ));
+    let approved = host.current()?.policy;
+    settings.accounts[0].slot = Some(Uuid::new_v4());
+    std::fs::write(&path, serde_json::to_vec(&settings)?)?;
+    assert!(matches!(
+        resolve_checked(host, choice, approved).await,
+        Err(Error::Stale)
+    ));
+    Ok(())
+}

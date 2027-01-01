@@ -26,6 +26,8 @@ const SETUP: &str = "Connect or select an available model in Settings > Models, 
 pub(super) struct Destination {
     choice: String,
     provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant: Option<providers::Grant>,
     #[serde(default)]
     kind: String,
     #[serde(default)]
@@ -37,7 +39,9 @@ pub(super) struct Destination {
 impl Destination {
     fn transfer_question(&self, previous: Option<&Self>) -> &'static str {
         if previous.is_some_and(|old| {
-            old.choice != self.choice && old.endpoint == self.endpoint && old.model == self.model
+            (old.choice != self.choice || old.grant != self.grant)
+                && old.endpoint == self.endpoint
+                && old.model == self.model
         }) {
             return "Share this chat’s history with the current connection?\nThe endpoint and model are unchanged, but the account may be different.";
         }
@@ -70,18 +74,18 @@ impl From<Block> for Error {
 
 pub(super) struct Revision {
     profile: &'static str,
-    number: u64,
+    policy: providers::Policy,
     aux: auxiliary::Choices,
 }
 
 impl Revision {
     pub(super) async fn check(&self) -> moonkit_harness::Result<()> {
         let profile = self.profile;
-        let current = tokio::task::spawn_blocking(move || providers::revision(profile))
+        let current = tokio::task::spawn_blocking(move || providers::policy(profile))
             .await
             .ok()
             .and_then(Result::ok);
-        if current == Some(self.number) {
+        if current == Some(self.policy) {
             return Ok(());
         }
         Err(Block::Changed.into())
@@ -103,6 +107,7 @@ fn find<'a>(snapshot: &'a Snapshot, choice: &str) -> Option<(Destination, &'a Mo
         Destination {
             choice: choice.into(),
             provider: p.id.clone(),
+            grant: None,
             kind: p.kind.clone(),
             alias: p.alias.clone(),
             endpoint: p.endpoint.clone(),
@@ -157,17 +162,23 @@ async fn authorize(
     session: &mut Session,
     host: &Host<'_>,
 ) -> Result<Vec<Destination>, wire::Error> {
-    let snapshot = providers::snapshot(session.profile).map_err(|_| out::failure(SETUP))?;
-    let Some(destinations) = route(&snapshot, session.state.choice.as_deref()) else {
-        if let Ok(options) = session.options() {
-            host.options(&options);
-        }
+    let profile = session.profile;
+    let approval = tokio::task::spawn_blocking(move || providers::approval(profile))
+        .await
+        .map_err(|_| out::failure(SETUP))?
+        .map_err(|_| out::failure(SETUP))?;
+    let snapshot = &approval.snapshot;
+    let Some(mut destinations) = route(snapshot, session.state.choice.as_deref()) else {
+        host.options(&session.options(snapshot));
         return Err(out::failure(SETUP));
     };
+    for destination in &mut destinations {
+        destination.grant = approval.grant(&destination.provider);
+    }
     let revision = Revision {
         profile: session.profile,
-        number: snapshot.revision,
-        aux: auxiliary::Choices::from_snapshot(&snapshot, &destinations[0]),
+        policy: approval.policy(),
+        aux: auxiliary::Choices::from_snapshot(snapshot, &destinations[0]),
     };
     let route_changed = destinations != session.state.route;
     if route_changed {
@@ -188,39 +199,60 @@ async fn authorize(
             for (index, destination) in destinations.iter().enumerate().skip(1) {
                 question.push_str(&format!("\nFallback {index} · {}", destination.label()));
             }
-            if !host.confirm_scope(question, true).await {
+            if !host.confirm_scope(question, host::ConsentScope::Chat).await {
                 return Err(out::failure(
                     "The destinations were not approved. No prompt was sent.",
                 ));
             }
         }
         revision.check().await.map_err(failure)?;
-        let old = (
-            session.state.choice.clone(),
-            std::mem::take(&mut session.state.route),
-        );
-        session.state.choice = Some(destinations[0].choice.clone());
-        session.state.route = destinations.clone();
-        if let Err(error) = session.save() {
-            (session.state.choice, session.state.route) = old;
-            return Err(error);
-        }
+        let mut candidate = session.state.clone();
+        candidate.choice = Some(destinations[0].choice.clone());
+        candidate.route = destinations.clone();
+        session.save(candidate).await?;
     }
     // A picker action already returns the updated options. Ordinary turns
     // still read the current snapshot and revalidate credentials, but need
     // no second inventory read or duplicate config notification.
-    let settings_changed = session.circuit_revision != Some(revision.number);
+    let settings_changed = session.circuit_revision != Some(revision.policy);
     if settings_changed || route_changed {
-        host.options(&session.options()?);
+        host.options(&session.options(snapshot));
     }
     if settings_changed {
         session.circuits = Default::default();
-        session.circuit_revision = Some(revision.number);
+        session.circuit_revision = Some(revision.policy);
     }
     host.revision
         .set(std::sync::Arc::new(revision))
         .map_err(|_| wire::Error::internal_error())?;
     Ok(destinations)
+}
+
+// Vision consent only covers the current prompt. Never re-submit historical
+// images to a second model, including when switching to a text-only fallback.
+fn text_history(message: &ChatMessage) -> ChatMessage {
+    use moonkit_llm::{ContentPart, UserContent};
+    let ChatMessage::User {
+        content: UserContent::Multimodal(parts),
+        name,
+    } = message
+    else {
+        return message.clone();
+    };
+    let mut text = String::new();
+    for part in parts {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(match part {
+            ContentPart::Text(value) => value,
+            ContentPart::Image { .. } => "[Earlier image omitted for this text-only model]",
+        });
+    }
+    ChatMessage::User {
+        content: UserContent::Text(text),
+        name: name.clone(),
+    }
 }
 
 // The shared runner strips reasoning, tool metadata and provider wire IDs.
@@ -237,7 +269,8 @@ fn portable(messages: &mut [ChatMessage]) {
 fn failure(error: Error) -> wire::Error {
     let interrupted = matches!(
         error,
-        Error::Interrupted(_)
+        Error::Timeout
+            | Error::Interrupted(_)
             | Error::Provider(Provider::DeliveryUnknown | Provider::ContextLengthInterrupted)
     );
     let failure = out::failure(match error {
@@ -295,11 +328,9 @@ pub(super) async fn complete(
     // Give legacy sessions a generation too so any stale journal becomes
     // inert after such a downgrade.
     if session.state.checkpoint.is_none() {
-        session.state.checkpoint = Some(uuid::Uuid::new_v4().to_string());
-        if let Err(error) = session.save() {
-            session.state.checkpoint = None;
-            return Err(error);
-        }
+        let mut candidate = session.state.clone();
+        candidate.checkpoint = Some(uuid::Uuid::new_v4().to_string());
+        session.save(candidate).await?;
     }
     host.journal
         .start(
@@ -322,9 +353,19 @@ pub(super) async fn complete(
     let mut extra_usage = moonkit_llm::Usage::default();
     let routed = destinations.len() > 1;
     for (index, destination) in destinations.iter().enumerate() {
-        let resolved = providers::resolve(session.profile, Some(&destination.choice))
+        let revision = host
+            .revision
+            .get()
+            .ok_or_else(wire::Error::internal_error)?;
+        let resolved = providers::resolve(session.profile, &destination.choice, revision.policy)
             .await
-            .map_err(|_| out::failure(SETUP))?;
+            .map_err(|error| {
+                if matches!(error, providers::Error::Stale) {
+                    failure(Block::Changed.into())
+                } else {
+                    out::failure(SETUP)
+                }
+            })?;
         if resolved.provider.name() != destination.provider
             || resolved.model != destination.model
             || resolved.provider.id() != destination.model
@@ -349,7 +390,12 @@ pub(super) async fn complete(
         if index != 0 {
             host.notice(format!("Trying fallback {index} · {}", destination.label()));
         }
-        let mut messages = session.state.history.clone();
+        let vision = provider.supports_vision();
+        let mut messages = if vision {
+            session.state.history.as_ref().clone()
+        } else {
+            session.state.history.iter().map(text_history).collect()
+        };
         let scope = provider.history_scope();
         if session.state.history_origin.as_ref() != Some(destination)
             || session.state.history_scope != scope
@@ -359,7 +405,7 @@ pub(super) async fn complete(
         host.continuation
             .begin(session, destination.clone(), &destination.choice, scope);
         let mut current = message.clone();
-        if !provider.supports_vision() {
+        if !vision {
             auxiliary::vision(host, &mut current, &mut extra_usage).await?;
         }
         messages.push(current);
@@ -430,20 +476,26 @@ pub(super) async fn complete(
         if host.journal.after_commit(&session.path).is_err() {
             host.warning("Could not remove an obsolete interrupted reply from private storage.");
         }
-        if first && let Some(title) = auxiliary::title(host, &result.text, &mut extra_usage).await {
-            session.state.title = Some(title.clone());
-            host.title(title);
-            if session.save().is_err() {
-                host.notice("Could not save the suggested title.");
-            }
-        }
         extra_usage.saturating_add_assign(&result.usage);
-        return Ok(
-            json!({"stopReason":"end_turn","usage":host::usage(&extra_usage),
+        let mut answer = json!({"stopReason":"end_turn","usage":host::usage(&extra_usage),
             "_meta":{"sheprd.provider":result.provider.provider,"sheprd.model":result.provider.model,
             "sheprd.choice":destination.choice,"sheprd.fallback":index!=0,
-            "sheprd.reasoning":effort.or(resolved.reasoning)}}),
-        );
+            "sheprd.reasoning":effort.or(resolved.reasoning)}});
+        if first {
+            // Only the optional title can still be cancelled after publication.
+            let _ = host.committed.set(answer.clone());
+            if let Some(title) = auxiliary::title(host, &result.text, &mut extra_usage).await {
+                let mut candidate = session.state.clone();
+                candidate.title = Some(title.clone());
+                if session.save(candidate).await.is_ok() {
+                    host.title(title);
+                } else {
+                    host.notice("Could not save the suggested title.");
+                }
+            }
+            answer["usage"] = json!(host::usage(&extra_usage));
+        }
+        return Ok(answer);
     }
     Err(out::failure(SETUP))
 }
