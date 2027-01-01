@@ -89,18 +89,24 @@ impl OAuthTokens {
 
     pub fn decode_secret(input: &str) -> Result<Self> {
         let stored: Stored = serde_json::from_str(input).map_err(|_| Error::LoginRequired)?;
+        let tokens = Self::checked(stored).map_err(|_| Error::LoginRequired)?;
+        let stored = &tokens.0;
+        match (stored.provider, stored.api_base_url.as_deref()) {
+            (Kind::Copilot, Some(url)) if copilot_api(url).is_some() => {},
+            (Kind::KimiCode | Kind::Codex, None) => {},
+            _ => return Err(Error::WrongDestination),
+        }
+        Ok(tokens)
+    }
+
+    fn checked(stored: Stored) -> Result<Self> {
         if !usable(&stored.access_token)
             || stored
                 .refresh_token
                 .as_ref()
                 .is_some_and(|token| !usable(token))
         {
-            return Err(Error::LoginRequired);
-        }
-        match (stored.provider, stored.api_base_url.as_deref()) {
-            (Kind::Copilot, Some(url)) if copilot_api(url).is_some() => {},
-            (Kind::KimiCode | Kind::Codex, None) => {},
-            _ => return Err(Error::WrongDestination),
+            return Err(Error::InvalidResponse);
         }
         Ok(Self(stored))
     }
@@ -115,9 +121,9 @@ impl OAuthTokens {
         let config = Kind::Codex.defaults();
         let response = export.tokens;
         let account_id = account_id(&response);
-        let access = valid_token(response.access_token)?;
+        let access = response.access_token.ok_or(Error::InvalidResponse)?;
         let expires_at = claims(access.expose_secret()).and_then(|v| v.exp);
-        Ok(Self(Stored {
+        Self::checked(Stored {
             provider: Kind::Codex,
             token_url: config.token_url,
             client_id: config.client_id,
@@ -127,17 +133,13 @@ impl OAuthTokens {
             id_token: response.id_token,
             expires_at,
             api_base_url: None,
-        }))
+        })
     }
 }
 
 pub(super) fn usable(secret: &Secret<String>) -> bool {
     let raw = secret.expose_secret();
     !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_graphic())
-}
-
-fn valid_token(value: Option<Secret<String>>) -> Result<Secret<String>> {
-    value.filter(usable).ok_or(Error::InvalidResponse)
 }
 
 impl OAuthClient {
@@ -167,7 +169,7 @@ impl OAuthClient {
             return Err(Error::WrongDestination);
         }
         let account_id = account_id.or_else(|| previous_account.map(str::to_owned));
-        let access = valid_token(response.access_token)?;
+        let access = response.access_token.ok_or(Error::InvalidResponse)?;
         let now = (self.now)();
         let expires_at = response
             .expires_in
@@ -176,11 +178,10 @@ impl OAuthClient {
         if expires_at.is_some_and(|exp| exp <= now) {
             return Err(Error::Expired);
         }
-        let refresh = match response.refresh_token {
-            Some(token) => Some(valid_token(Some(token))?),
-            None => old.and_then(|s| s.0.refresh_token.clone()),
-        };
-        Ok(OAuthTokens(Stored {
+        let refresh = response
+            .refresh_token
+            .or_else(|| old.and_then(|s| s.0.refresh_token.clone()));
+        OAuthTokens::checked(Stored {
             provider: self.kind,
             token_url: self.config.token_url.clone(),
             client_id: self.config.client_id.clone(),
@@ -192,7 +193,7 @@ impl OAuthClient {
             account_id,
             expires_at,
             api_base_url: None,
-        }))
+        })
     }
 
     pub(super) async fn exchange_copilot(&self, github: &Secret<String>) -> Result<OAuthTokens> {
@@ -237,18 +238,18 @@ impl OAuthClient {
             },
             (None, None) => "https://api.individual.githubcopilot.com".into(),
         };
-        Ok(OAuthTokens(Stored {
+        OAuthTokens::checked(Stored {
             provider: Kind::Copilot,
             token_url: self.config.token_url.clone(),
             client_id: self.config.client_id.clone(),
-            access_token: valid_token(Some(reply.token))?,
+            access_token: reply.token,
             // This long-lived GitHub token stays private to the exchange.
             refresh_token: Some(github.clone()),
             id_token: None,
             account_id: None,
             expires_at: Some(reply.expires_at),
             api_base_url: Some(endpoint),
-        }))
+        })
     }
 }
 

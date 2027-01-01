@@ -450,3 +450,18 @@ async fn manual_callback_accepts_the_moltis_paste_formats_with_a_fresh_state_eac
         assert!(!post.contains("issuer.invalid"));
     }
 }
+
+#[test]
+fn imported_codex_tokens_always_survive_storage() {
+    for value in ["", "with space", "line\nbreak", "refresh"] {
+        let data = serde_json::json!({"tokens":{"access_token":"access","refresh_token":value}});
+        let imported = OAuthTokens::import_codex(&data.to_string());
+        if value != "refresh" {
+            assert!(matches!(imported, Err(Error::InvalidResponse)));
+            continue;
+        }
+        let encoded = imported.unwrap().encode_secret().unwrap();
+        let restored = OAuthTokens::decode_secret(&encoded).unwrap();
+        assert_eq!(restored.encode_secret().unwrap(), encoded);
+    }
+}
