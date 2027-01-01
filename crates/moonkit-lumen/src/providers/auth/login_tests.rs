@@ -29,6 +29,7 @@ tokio::task_local! {
 pub(super) struct Issuer {
     address: SocketAddr,
     callback: SocketAddr,
+    reservation: RefCell<Option<TcpListener>>,
 }
 
 impl Issuer {
@@ -50,12 +51,16 @@ impl Issuer {
         } else {
             config.auth_url = format!("{}/device", self.base());
         }
-        Ok(OAuthClient::with_config(
+        let client = OAuthClient::with_config(
             &provider.kind,
             Some(&provider.id),
             config,
             Default::default(),
-        )?)
+        )?;
+        // Reserve the callback port through fixture and client setup. The
+        // next operation in automatic login binds the real listener.
+        drop(self.reservation.take());
+        Ok(client)
     }
 }
 
@@ -71,9 +76,11 @@ where
         store: Store::File,
     };
     let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let reservation = TcpListener::bind("127.0.0.1:0").await?;
     let issuer = Issuer {
         address: listener.local_addr()?,
-        callback: TcpListener::bind("127.0.0.1:0").await?.local_addr()?,
+        callback: reservation.local_addr()?,
+        reservation: RefCell::new(Some(reservation)),
     };
     timeout(
         Duration::from_secs(10),
@@ -201,11 +208,12 @@ async fn login(host: &Host, flow: Flow, cancel: &CancellationToken) -> Result<Sn
         }
         Ok(())
     };
-    let (result, done) = tokio::join!(
+    // A failed bind or early cancellation produces no browser prompt.
+    let result = tokio::try_join!(
         host.execute(request.op, cancel, &emit, manual.then_some(callback)),
         browser,
-    );
-    done?;
+    )
+    .map(|(snapshot, ())| snapshot);
     match &result {
         Ok(snapshot) => public_only(&serde_json::to_string(snapshot)?),
         Err(error) => public_only(&serde_json::to_string(&error.event())?),
@@ -262,6 +270,20 @@ async fn saved(host: &Host, flow: Flow, listener: &TcpListener) -> Result<Accoun
             .is_some_and(|key| key.expose_secret() == "fixture-secret")
     );
     Ok(account)
+}
+
+#[tokio::test]
+async fn cancellation_before_the_prompt_releases_the_fixture_browser() -> anyhow::Result<()> {
+    fixture("simple", |host, _| async move {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        assert!(matches!(
+            login(&host, Flow::Auto, &cancel).await,
+            Err(Error::Cancelled)
+        ));
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
