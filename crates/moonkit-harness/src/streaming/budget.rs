@@ -54,19 +54,19 @@ impl Budget {
     }
 }
 
-fn charge(remaining: &mut usize, bytes: usize) -> Result<()> {
+pub(crate) fn charge(remaining: &mut usize, bytes: usize) -> Result<()> {
     *remaining = remaining
         .checked_sub(bytes)
-        .ok_or_else(|| Error::Protocol("streamed response limit exceeded".into()))?;
+        .ok_or_else(|| Error::Protocol("response byte or count limit exceeded".into()))?;
     Ok(())
 }
 
 // Count nested values without allocating a second serialization of opaque,
 // potentially sensitive metadata. Bound even arrays of empty values.
-fn charge_value(remaining: &mut usize, value: &Value, depth: u8) -> Result<()> {
+pub(crate) fn charge_value(remaining: &mut usize, value: &Value, depth: u8) -> Result<()> {
     let depth = depth
         .checked_sub(1)
-        .ok_or_else(|| Error::Protocol("tool metadata too deep".into()))?;
+        .ok_or_else(|| Error::Protocol("tool value too deep".into()))?;
     charge(remaining, size_of::<Value>())?;
     match value {
         Value::String(text) => charge(remaining, text.len())?,

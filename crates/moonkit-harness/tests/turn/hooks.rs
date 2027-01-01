@@ -98,6 +98,14 @@ impl Host for Hooks {
                 assert_eq!(call.arguments, json!({"value":25}));
                 ToolOutcome::Success(json!({"product":50}))
             },
+            "blob1" | "blob2" => ToolOutcome::Failure(format!(
+                "oops {} {} tail-marker",
+                "aa".repeat(128),
+                "word ".repeat(128)
+            )),
+            "large1" | "large2" | "large3" => {
+                ToolOutcome::Success(Value::String("v".repeat(6 * 1024 * 1024)))
+            },
             "logical" => ToolOutcome::Success(json!({"success":false,"why":"raw"})),
             "error" | "error2" => ToolOutcome::Failure("raw error".into()),
             "image" => ToolOutcome::Image {
@@ -122,7 +130,10 @@ impl Host for Hooks {
                 self.record("logical", &call.id);
             },
             ToolExecution::Error(message) => {
-                assert!(matches!(message, "raw error" | "Tool timed out"));
+                assert!(
+                    matches!(message, "raw error" | "Tool timed out")
+                        || message.starts_with("oops ")
+                );
                 self.record("error", &call.id);
             },
         }
@@ -403,4 +414,39 @@ async fn plain_success_fires_agent_end_and_empty_stream_does_not() {
         Err(Error::Interrupted(ModelError::EmptyStream))
     ));
     assert_eq!(host.steps(), ["finished err"]);
+}
+
+#[tokio::test]
+async fn loop_prompt_cannot_restore_truncated_errors_or_blobs() {
+    let script = Script::new("a", [batch(&["blob1", "blob2"]), answer()]);
+    let host = Hooks::default();
+    let mut input = turn(&script);
+    input.limits.max_tool_result_bytes = 100;
+    input.limits.max_auto_continues = 0;
+    let result = run(input, &host).await.unwrap();
+    let history = format!("{:?}", result.messages);
+    assert!(history.contains("LOOP DETECTED"));
+    assert!(!history.contains("tail-marker"));
+    assert!(!history.contains(&"aa".repeat(128)));
+}
+
+#[tokio::test]
+async fn aggregate_staging_limit_interrupts_before_persistence() {
+    let script = Script::new("a", [
+        batch(&["large1", "large2", "large3", "slow"]),
+        answer(),
+    ]);
+    let (_release, wait) = oneshot::channel();
+    let host = Hooks {
+        release: Mutex::new(Some(wait)),
+        ..Default::default()
+    };
+    let mut input = turn(&script);
+    input.limits.max_parallel_tools = 2;
+    let mut future = Box::pin(run(input, &host));
+    assert!(matches!(
+        poll!(&mut future),
+        std::task::Poll::Ready(Err(Error::Interrupted(ModelError::Protocol(_))))
+    ));
+    assert!(host.envelopes.lock().unwrap().is_empty());
 }

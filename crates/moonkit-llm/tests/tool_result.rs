@@ -68,3 +68,13 @@ fn repeated_plain_data_labels_survive_sanitization() {
     let input = "data: sample ".repeat(1000);
     assert_eq!(sanitize_tool_result(&input, input.len()), input);
 }
+
+#[test]
+fn repeated_labels_before_a_short_payload_preserve_the_following_image() {
+    let prefix = format!("{};base64,x ", "data:".repeat(16_384));
+    let input = format!("{prefix}data:image/png;base64,{}", "A".repeat(256));
+    assert_eq!(
+        sanitize_tool_result(&input, input.len()),
+        format!("{prefix}[screenshot captured and displayed in UI]")
+    );
+}

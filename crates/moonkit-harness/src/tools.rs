@@ -70,7 +70,23 @@ struct Reply {
     image: Option<ContentPart>,
 }
 
+// The host needs the original values for ordered persistence after dispatch.
+const MAX_STAGED_BYTES: usize = 16 * 1024 * 1024;
+
 impl Reply {
+    fn charge(&self, remaining: &mut usize) -> moonkit_llm::Result<()> {
+        use crate::streaming::budget::{charge, charge_value};
+        charge_value(remaining, &self.envelope, 128)?;
+        if let Status::Rejected(error) | Status::Failed(error) = &self.status {
+            charge(remaining, error.len())?;
+        }
+        if let Some(ContentPart::Image { media_type, data }) = &self.image {
+            charge(remaining, media_type.len())?;
+            charge(remaining, data.len())?;
+        }
+        Ok(())
+    }
+
     fn rejected(error: String) -> Self {
         Self {
             activation: None,
@@ -120,7 +136,7 @@ impl Reply {
         Self {
             activation: None,
             status,
-            envelope: json!({"result":value}),
+            envelope: Value::Object(serde_json::Map::from_iter([("result".into(), value)])),
             image,
         }
     }
@@ -158,14 +174,8 @@ impl Reply {
         max_bytes: usize,
         registry: &mut Registry,
     ) -> ChatMessage {
-        let mut fingerprint = match &self.status {
-            Status::Success => ToolCallFingerprint::success(&call.name, &call.arguments),
-            Status::Failed(error) | Status::Rejected(error) => {
-                ToolCallFingerprint::failure(&call.name, &call.arguments, Some(error))
-            },
-        };
         self.notify(host, call);
-        match host.tool_result_persist(call, &self.envelope).await {
+        let display_limit = match host.tool_result_persist(call, &self.envelope).await {
             ToolHookAction::Continue => {
                 if let Some(activation) = self.activation {
                     registry.activate(activation);
@@ -178,19 +188,32 @@ impl Reply {
                         image,
                     ]));
                 }
+                max_bytes
             },
             ToolHookAction::ModifyPayload(replacement) => {
                 self.envelope = replacement;
-                fingerprint.error_text = None;
+                0
             },
             ToolHookAction::Block(reason) => {
                 self.envelope = json!({"error":format!("blocked by hook: {reason}")});
-                fingerprint.error_text = None;
+                0
             },
-        }
+        };
         // Interventions quote earlier failures in a separate prompt. Keep
         // the original failure hash for detection but never quote redacted text.
-        detector.record(fingerprint);
+        match &self.status {
+            Status::Success => detector.reset(),
+            Status::Failed(error) | Status::Rejected(error) => {
+                if detector.is_enabled() {
+                    detector.record(ToolCallFingerprint::failure(
+                        &call.name,
+                        &call.arguments,
+                        Some(error),
+                        display_limit,
+                    ));
+                }
+            },
+        }
         ChatMessage::tool(
             &call.id,
             sanitize_tool_result(&self.envelope.to_string(), max_bytes),
@@ -303,18 +326,32 @@ pub(super) async fn batch(
     let metadata: Vec<_> = calls.iter_mut().map(|call| call.metadata.take()).collect();
     let rejected: Vec<_> = calls.iter_mut().map(|call| validate(call, tools)).collect();
     let frozen = &*registry;
+    // Account for each completion immediately, even when the first tool
+    // stalls. Restore call order before exposing results to persistence hooks.
     let dispatches: Vec<_> = calls
         .iter()
         .zip(rejected)
-        .map(|(call, reason)| dispatch(host, frozen, parent, call, reason, tools, stop))
+        .enumerate()
+        .map(|(index, (call, reason))| async move {
+            let reply = dispatch(host, frozen, parent, call, reason, tools, stop).await?;
+            Ok::<_, crate::Error>((index, reply))
+        })
         .collect();
-    let results: Vec<_> = stream::iter(dispatches)
-        .buffered(parent.turn.limits.max_parallel_tools.max(1))
-        .try_collect()
-        .await?;
+    let mut pending =
+        stream::iter(dispatches).buffer_unordered(parent.turn.limits.max_parallel_tools.max(1));
+    let mut remaining = MAX_STAGED_BYTES;
+    let mut results = Vec::with_capacity(calls.len());
+    while let Some((index, reply)) = pending.try_next().await? {
+        reply
+            .charge(&mut remaining)
+            .map_err(crate::Error::Interrupted)?;
+        results.push((index, reply));
+    }
+    drop(pending);
+    results.sort_unstable_by_key(|(index, _)| *index);
     let mut replies = Vec::with_capacity(calls.len());
     let mut latest = None;
-    for (call, reply) in calls.iter().zip(results) {
+    for (call, (_, reply)) in calls.iter().zip(results) {
         check_stop(stop)?;
         replies.push(
             reply
@@ -346,14 +383,12 @@ pub(super) fn intervene(
     }
     let (stage, text) = match detector.consume_pending_action() {
         LoopDetectorAction::None => return false,
-        LoopDetectorAction::InjectNudge => {
-            (1, format_intervention_message(&detector.window_snapshot()))
-        },
+        LoopDetectorAction::InjectNudge => (1, format_intervention_message(detector.window())),
         LoopDetectorAction::StripTools => (2, format_strip_tools_message()),
     };
     let tool_name = detector
-        .window_snapshot()
-        .first()
+        .window()
+        .front()
         .map(|fp| fp.tool_name.clone())
         .unwrap_or_default();
     host.event(RunnerEvent::LoopInterventionFired { stage, tool_name });

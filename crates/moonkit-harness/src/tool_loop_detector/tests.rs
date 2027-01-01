@@ -1,10 +1,7 @@
 use {super::*, serde_json::json};
 
 fn fp(tool: &str, args: Value, err: Option<&str>) -> ToolCallFingerprint {
-    match err {
-        Some(_) => ToolCallFingerprint::failure(tool, &args, err),
-        None => ToolCallFingerprint::success(tool, &args),
-    }
+    ToolCallFingerprint::failure(tool, &args, err, 2048)
 }
 
 #[test]
@@ -75,7 +72,7 @@ fn success_resets_state() {
     for _ in 0..2 {
         let _ = d.record(fp("exec", json!({}), Some("missing")));
     }
-    let _ = d.record(fp("exec", json!({"command": "ls"}), None));
+    d.reset();
     assert_eq!(d.stage(), InterventionStage::None);
 
     // Need 3 more failures to fire.
@@ -123,7 +120,7 @@ fn legitimate_retry_pattern_does_not_fire() {
     // Fail → retry with new args → succeed. This should NOT fire.
     let mut d = ToolLoopDetector::new(3, true);
     let _ = d.record(fp("exec", json!({"command": "ls"}), Some("no such dir")));
-    let _ = d.record(fp("exec", json!({"command": "ls /tmp"}), None));
+    d.reset();
     assert_eq!(d.stage(), InterventionStage::None);
 }
 
@@ -140,7 +137,7 @@ fn clear_strip_tools_resets_state_fully() {
     // failure after tools are restored cannot immediately re-fire
     // stage 2 with a still-full deque (the oscillation Greptile flagged).
     assert_eq!(d.stage(), InterventionStage::None);
-    assert!(d.window_snapshot().is_empty());
+    assert!(d.window().is_empty());
 }
 
 #[test]
@@ -180,10 +177,15 @@ fn post_strip_single_failure_does_not_immediately_refire() {
 }
 
 #[test]
-fn canonicalize_is_order_stable() {
+fn argument_order_does_not_change_loop_detection() {
     let a = json!({"a": 1, "b": 2});
     let b = json!({"b": 2, "a": 1});
-    assert_eq!(hash_value(&a), hash_value(&b));
+    let mut d = ToolLoopDetector::new(2, true);
+    d.record(fp("exec", a, Some("first")));
+    assert_eq!(
+        d.record(fp("exec", b, Some("second"))),
+        LoopDetectorAction::InjectNudge
+    );
 }
 
 #[test]
@@ -234,7 +236,7 @@ fn trailing_success_in_same_batch_suppresses_intervention() {
     let action_on_third = d.record(fp("exec", json!({}), Some("err")));
     assert_eq!(action_on_third, LoopDetectorAction::InjectNudge);
     // ...but the next record in the same batch is a success (reset).
-    let _ = d.record(fp("exec", json!({"command": "ls"}), None));
+    d.reset();
     assert_eq!(d.stage(), InterventionStage::None);
     // At end-of-batch the runner queries consume_pending_action — must
     // return None because the success already abandoned the intervention.
@@ -280,27 +282,52 @@ fn failure_without_error_string_still_counts_as_failure() {
     // from error_hash.is_some(). Now `failed` is an explicit field, so
     // Fingerprint::failure with error=None is still a failure.
     let mut d = ToolLoopDetector::new(3, true);
-    let _ = d.record(ToolCallFingerprint::failure("browser", &json!({}), None));
-    let _ = d.record(ToolCallFingerprint::failure("browser", &json!({}), None));
-    let action = d.record(ToolCallFingerprint::failure("browser", &json!({}), None));
+    let _ = d.record(ToolCallFingerprint::failure(
+        "browser",
+        &json!({}),
+        None,
+        2048,
+    ));
+    let _ = d.record(ToolCallFingerprint::failure(
+        "browser",
+        &json!({}),
+        None,
+        2048,
+    ));
+    let action = d.record(ToolCallFingerprint::failure(
+        "browser",
+        &json!({}),
+        None,
+        2048,
+    ));
     // Must fire because all three are failures with matching args.
     assert_eq!(action, LoopDetectorAction::InjectNudge);
     // Conversely, a success resets as expected.
-    let _ = d.record(ToolCallFingerprint::success("browser", &json!({})));
+    d.reset();
     assert_eq!(d.stage(), InterventionStage::None);
 }
 
 #[test]
 fn intervention_message_contains_evidence() {
-    let window = vec![
+    let window = VecDeque::from([
         fp("exec", json!({}), Some("missing 'command'")),
         fp("exec", json!({}), Some("missing 'command'")),
         fp("exec", json!({}), Some("missing 'command'")),
-    ];
+    ]);
     let msg = format_intervention_message(&window);
     assert!(msg.contains("LOOP DETECTED"));
     assert!(msg.contains("exec"));
     assert!(msg.contains("missing 'command'"));
     assert!(msg.contains("Do NOT"));
     assert!(msg.contains("plain text"));
+}
+
+#[test]
+fn embedded_quotes_cannot_turn_one_argument_into_two() {
+    let mut detector = ToolLoopDetector::new(2, true);
+    detector.record(fp("exec", json!({"a":"x\",\"b\":\"y"}), Some("first")));
+    assert_eq!(
+        detector.record(fp("exec", json!({"a":"x","b":"y"}), Some("second"))),
+        LoopDetectorAction::None
+    );
 }

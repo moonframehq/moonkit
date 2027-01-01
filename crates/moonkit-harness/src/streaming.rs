@@ -1,7 +1,7 @@
 //! One tracked model call. A provider Done finishes this call only. Assemble
 //! sparse tool indices by first appearance, never by allocating up to max(index).
 
-mod budget;
+pub(super) mod budget;
 mod output;
 
 use std::{collections::HashMap, future::poll_fn, sync::Mutex, task::Poll};

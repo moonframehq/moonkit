@@ -46,6 +46,9 @@
 //! accepts up to 16 MiB of text and reasoning, 8 MiB of native tool argument bytes,
 //! 8 MiB of tool names, IDs and metadata, and 1024 tool calls. Exceeding a
 //! limit interrupts the response before any of its tools run.
+//! Separately, a batch can stage up to 16 MiB of tool results, including
+//! images and nested values. Overflow interrupts the turn before persistence.
+//! Tools may already have run, so callers must not replay the batch.
 //!
 //! # Retry policy
 //!

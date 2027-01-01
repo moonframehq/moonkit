@@ -46,8 +46,10 @@ fn strip_base64_blobs(input: &str) -> String {
             continue;
         }
 
-        result.push_str(BASE64_TAG);
-        rest = after_tag;
+        // All labels before this marker share the same short payload.
+        // Advance past the marker once, preserving the original bytes.
+        result.push_str(&rest[start..start + BASE64_TAG.len() + payload_start]);
+        rest = payload;
     }
     result.push_str(rest);
     result

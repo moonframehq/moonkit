@@ -24,53 +24,36 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCallFingerprint {
     pub tool_name: String,
-    pub args_hash: u64,
-    /// Whether this call failed (tool error, validation rejection, or
-    /// `{success: false}` even without an `error` key).
-    pub failed: bool,
     /// Hash of the tool error string, `None` when the tool returned a
     /// logical failure without an error message.
     pub error_hash: Option<u64>,
-    /// Raw error string (kept for formatting the intervention message).
+    /// Bounded evidence permitted by the persistence hook.
     pub error_text: Option<String>,
     /// Raw arguments (kept for formatting the intervention message).
     pub arguments: Value,
 }
 
 impl ToolCallFingerprint {
-    /// Create a fingerprint for a **successful** tool call.
-    #[must_use]
-    pub fn success(tool_name: &str, arguments: &Value) -> Self {
-        Self {
-            tool_name: tool_name.to_string(),
-            args_hash: hash_value(arguments),
-            failed: false,
-            error_hash: None,
-            error_text: None,
-            arguments: arguments.clone(),
-        }
-    }
-
     /// Create a fingerprint for a **failed** tool call.
     ///
     /// `error` may be `None` when the tool returned `{success: false}` but
     /// no `error` field — the call is still treated as a failure by the
     /// detector so it contributes to the reflex-loop window.
     #[must_use]
-    pub fn failure(tool_name: &str, arguments: &Value, error: Option<&str>) -> Self {
+    pub fn failure(
+        tool_name: &str,
+        arguments: &Value,
+        error: Option<&str>,
+        display_limit: usize,
+    ) -> Self {
         Self {
             tool_name: tool_name.to_string(),
-            args_hash: hash_value(arguments),
-            failed: true,
             error_hash: error.map(hash_str),
-            error_text: error.map(String::from),
+            error_text: error
+                .filter(|_| display_limit > 0)
+                .map(|text| moonkit_llm::sanitize_tool_result(text, display_limit.min(2048))),
             arguments: arguments.clone(),
         }
-    }
-
-    #[must_use]
-    pub fn is_failure(&self) -> bool {
-        self.failed
     }
 }
 
@@ -119,7 +102,7 @@ impl ToolLoopDetector {
     #[must_use]
     pub fn new(window: usize, strip_on_second_fire: bool) -> Self {
         Self {
-            recent: VecDeque::with_capacity(window.max(1)),
+            recent: VecDeque::new(),
             window,
             strip_on_second_fire,
             stage: InterventionStage::None,
@@ -153,12 +136,6 @@ impl ToolLoopDetector {
     /// - `StripTools` on the second consecutive fire, if enabled.
     pub fn record(&mut self, fp: ToolCallFingerprint) -> LoopDetectorAction {
         if self.window == 0 {
-            return LoopDetectorAction::None;
-        }
-
-        // Success anywhere resets everything.
-        if !fp.is_failure() {
-            self.reset();
             return LoopDetectorAction::None;
         }
 
@@ -258,11 +235,10 @@ impl ToolLoopDetector {
         }
     }
 
-    /// Returns a snapshot of the window used for formatting intervention
-    /// messages. Callers get a cloned vec so they can format freely.
+    /// Borrow the failure window in execution order.
     #[must_use]
-    pub fn window_snapshot(&self) -> Vec<ToolCallFingerprint> {
-        self.recent.iter().cloned().collect()
+    pub fn window(&self) -> &VecDeque<ToolCallFingerprint> {
+        &self.recent
     }
 
     fn all_match(&self) -> bool {
@@ -273,7 +249,7 @@ impl ToolLoopDetector {
         if !all_same_tool {
             return false;
         }
-        let all_same_args = self.recent.iter().all(|fp| fp.args_hash == first.args_hash);
+        let all_same_args = self.recent.iter().all(|fp| fp.arguments == first.arguments);
         let all_same_error = first.error_hash.is_some()
             && self
                 .recent
@@ -285,29 +261,27 @@ impl ToolLoopDetector {
 
 /// Build the stage-1 nudge intervention message from the current window.
 #[must_use]
-pub fn format_intervention_message(window: &[ToolCallFingerprint]) -> String {
+pub fn format_intervention_message(window: &VecDeque<ToolCallFingerprint>) -> String {
     let mut msg = String::from("SYSTEM INTERVENTION — LOOP DETECTED\n\nYour last ");
     msg.push_str(&window.len().to_string());
     msg.push_str(" tool calls were:\n");
+    let tool_name = window
+        .front()
+        .map_or("this tool", |fp| fp.tool_name.as_str());
+    let tool_name = &tool_name[..tool_name.floor_char_boundary(128)];
     for (i, fp) in window.iter().enumerate() {
-        let args_str = serde_json::to_string(&fp.arguments).unwrap_or_else(|_| "{}".to_string());
+        let args = moonkit_llm::sanitize_tool_result(&fp.arguments.to_string(), 2048);
         let err = fp.error_text.as_deref().unwrap_or("(no error)");
-        msg.push_str(&format!(
-            "  {}. {}({}) → error: {}\n",
-            i + 1,
-            fp.tool_name,
-            args_str,
-            err
-        ));
+        let line = format!("  {}. {tool_name}({args}) → error: {err}\n", i + 1);
+        if msg.len() + line.len() > 8192 {
+            msg.push_str("  (additional failures omitted)\n");
+            break;
+        }
+        msg.push_str(&line);
     }
 
-    let tool_name = window
-        .first()
-        .map(|fp| fp.tool_name.as_str())
-        .unwrap_or("this tool");
-
     msg.push_str(
-        "\nThese are identical failed invocations. Retrying with the same arguments will fail \
+        "\nThese failures share arguments or an error. Retrying with the same arguments will fail \
          again.\n\nOn your next turn:\n",
     );
     msg.push_str(&format!(
@@ -335,43 +309,10 @@ pub fn format_strip_tools_message() -> String {
         .to_string()
 }
 
-fn hash_value(v: &Value) -> u64 {
-    // Canonicalize by serializing; serde_json already sorts object keys
-    // deterministically within a single `to_string` call only if the input was
-    // a Map<String,_>. serde_json::Map preserves insertion order, so to get a
-    // stable fingerprint we walk the value recursively.
-    let canonical = canonicalize(v);
-    let mut hasher = DefaultHasher::new();
-    canonical.hash(&mut hasher);
-    hasher.finish()
-}
-
 fn hash_str(s: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     s.hash(&mut hasher);
     hasher.finish()
-}
-
-fn canonicalize(v: &Value) -> String {
-    match v {
-        Value::Null => "null".to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => format!("\"{s}\""),
-        Value::Array(arr) => {
-            let inner: Vec<String> = arr.iter().map(canonicalize).collect();
-            format!("[{}]", inner.join(","))
-        },
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            let inner: Vec<String> = keys
-                .into_iter()
-                .map(|k| format!("\"{}\":{}", k, canonicalize(&map[k])))
-                .collect();
-            format!("{{{}}}", inner.join(","))
-        },
-    }
 }
 
 #[cfg(test)]
