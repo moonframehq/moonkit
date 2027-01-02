@@ -1,4 +1,4 @@
-use moonkit_llm::Error as ModelError;
+use moonkit_llm::{Error as ModelError, ProviderIdentity, ToolRegistryMode};
 
 /// Result of running a turn or applying a host policy.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -29,6 +29,67 @@ pub enum Error {
     /// the UI. Never automatically reissue this request or turn.
     #[error("response interrupted: {0}")]
     Interrupted(#[source] moonkit_llm::Error),
+    /// These calls may have run, and nobody knows how they ended. Only a
+    /// recorded run stops for them. Every other call of the batch has either
+    /// settled or never started.
+    #[error("tool calls may have run: {}", call_ids.join(", "))]
+    Uncertain { call_ids: Vec<String> },
+    /// A saved run cannot continue. Nothing was dispatched.
+    #[error(transparent)]
+    State(#[from] StateError),
+}
+
+/// Why a [crate::RunState] cannot be read, or cannot continue with the
+/// supplied [crate::Turn].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum StateError {
+    #[error("unsupported run state version {0}")]
+    UnsupportedVersion(u64),
+    /// Carries only the position. The decoder's own message can quote
+    /// private conversation text.
+    #[error("malformed run state at line {line}, column {column}")]
+    Malformed { line: usize, column: usize },
+    #[error("run state could not be encoded")]
+    Encode,
+    #[error("run state refers to data it does not hold")]
+    Inconsistent,
+    /// The log is not the one the state was saved with. It may be longer,
+    /// shorter, reordered or from another run.
+    #[error("the transcript is not the one the run was saved with")]
+    TranscriptMismatch,
+    /// The saved step has no open call with this ID.
+    #[error("no saved tool call has the id {call_id}")]
+    UnknownCall { call_id: String },
+    #[error("tool call {call_id} was settled twice")]
+    SettledTwice { call_id: String },
+    /// Find out how it ended first. See [crate::SettledTool::resolved].
+    #[error("tool call {call_id} may have run")]
+    UncertainCall { call_id: String },
+    /// The saved conversation already holds the prompt. Leave
+    /// [crate::Turn::messages] empty, so it cannot be inserted twice.
+    #[error("a resumed turn must not supply messages")]
+    MessagesSupplied,
+    #[error("the run was saved with {saved:?} tool registration")]
+    RegistryMode { saved: ToolRegistryMode },
+    /// Part of the saved history is private to this destination. Equal
+    /// identities mean that the endpoint or account behind them changed.
+    #[error("provider {slot} is not the one that owns the saved history")]
+    Destination {
+        /// Zero is [crate::Turn::provider], then the fallbacks in order.
+        slot: usize,
+        saved: ProviderIdentity,
+        supplied: Option<ProviderIdentity>,
+    },
+}
+
+impl StateError {
+    pub(crate) fn malformed(error: serde_json::Error) -> Self {
+        Self::Malformed {
+            line: error.line(),
+            column: error.column(),
+        }
+    }
 }
 
 impl Error {

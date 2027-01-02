@@ -56,10 +56,15 @@ impl Turn {
             limits: AgentLoopLimits::default(),
         }
     }
+
+    /// In slot order, as a saved run refers to them.
+    pub(crate) fn destinations(&self) -> impl Iterator<Item = &Arc<dyn LlmProvider>> {
+        std::iter::once(&self.provider).chain(&self.fallbacks)
+    }
 }
 
 /// Limits apply across all providers in this turn.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AgentLoopLimits {
     /// Lazy discovery allows three times this many iterations.
     pub max_iterations: usize,
@@ -162,7 +167,7 @@ pub trait Host: Send + Sync {
         self.event(event);
     }
 
-    /// Monotonic clock for fallback cooldowns.
+    /// Monotonic clock for fallback cooldowns and a saved run's active time.
     fn now(&self) -> std::time::Instant {
         std::time::Instant::now()
     }
@@ -175,9 +180,20 @@ pub trait Host: Send + Sync {
         std::future::pending().await
     }
 
+    /// Change the conversation once, before the run's first request. Of a
+    /// [crate::Past] it holds what the primary may see. A message left as it
+    /// is costs nothing, so replace a system message that is there already.
     async fn before_agent_start(&self, _messages: &mut Vec<ChatMessage>) -> Result<()> {
         Ok(())
     }
+
+    /// Remove what the host itself hid in these messages, such as notes in a
+    /// prompt. They are from earlier runs, belong to another destination than
+    /// the one a request is for, and are already portable. This edits the
+    /// request only, so it sees the same message each time. The log, and what
+    /// [Self::checkpoint] and the result show, keep the notes. A run without a
+    /// [crate::Past] never calls this for a request.
+    fn strip_notes(&self, _messages: &mut [ChatMessage]) {}
 
     /// Authorize this specific destination and optionally edit its request
     /// copy. Return Error::Blocked to stop the entire run.
@@ -225,6 +241,14 @@ pub trait Host: Send + Sync {
 
     async fn execute(&self, _call: &ToolCall) -> ToolOutcome {
         ToolOutcome::Failure("Tool is unavailable".into())
+    }
+
+    /// [Self::execute], with what the host knows about the action itself.
+    /// The runner always calls this. Implement it to report a lost reply, or
+    /// a failure after the change was made, as [crate::Certainty::Uncertain].
+    /// By default every outcome is certain, and only a timeout is not.
+    async fn execute_reported(&self, call: &ToolCall) -> crate::ToolReport {
+        self.execute(call).await.into()
     }
 
     /// Observe the actual arguments and outcome in completion order.
@@ -312,6 +336,14 @@ pub trait Host: Send + Sync {
     /// top-level host receives this callback. Errors stop the turn.
     async fn checkpoint(&self, _messages: &[ChatMessage]) -> Result<()> {
         Ok(())
+    }
+
+    /// Opt in to saving the run at each step boundary, so [crate::resume]
+    /// can continue it in another process. Without a recorder the runner
+    /// builds no state. Only the top-level host is asked. With a recorder,
+    /// waiting for an approval does not use up the turn's timeout.
+    fn run_recorder(&self) -> Option<&dyn crate::RunRecorder> {
+        None
     }
 
     /// Drain queued guidance between iterations.

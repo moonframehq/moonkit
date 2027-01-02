@@ -13,15 +13,15 @@
 //! A successful tool call resets both the ring buffer and the escalation
 //! stage.
 
-use std::{
-    collections::{VecDeque, hash_map::DefaultHasher},
-    hash::{Hash, Hasher},
+use std::collections::VecDeque;
+
+use {
+    serde::{Deserialize, Serialize},
+    serde_json::Value,
 };
 
-use serde_json::Value;
-
 /// Fingerprint of a single tool-call outcome used for loop detection.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCallFingerprint {
     pub tool_name: String,
     /// Hash of the tool error string, `None` when the tool returned a
@@ -58,7 +58,7 @@ impl ToolCallFingerprint {
 }
 
 /// Escalation stages for the loop detector.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum InterventionStage {
     /// No intervention active.
     #[default]
@@ -84,7 +84,7 @@ pub enum LoopDetectorAction {
 }
 
 /// Rolling loop detector.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolLoopDetector {
     recent: VecDeque<ToolCallFingerprint>,
     window: usize,
@@ -111,7 +111,6 @@ impl ToolLoopDetector {
     }
 
     #[must_use]
-    #[cfg(test)]
     pub fn stage(&self) -> InterventionStage {
         self.stage
     }
@@ -309,10 +308,12 @@ pub fn format_strip_tools_message() -> String {
         .to_string()
 }
 
+// FNV-1a. A saved run compares these across processes and builds, and the
+// standard library may change its default hasher in any release.
 fn hash_str(s: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    s.hash(&mut hasher);
-    hasher.finish()
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 #[cfg(test)]

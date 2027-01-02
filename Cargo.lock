@@ -1896,7 +1896,9 @@ dependencies = [
  "async-trait",
  "futures",
  "moonkit-llm",
+ "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
 ]

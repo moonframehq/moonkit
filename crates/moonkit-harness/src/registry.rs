@@ -2,13 +2,15 @@
 //! host allowlist. Freeze schemas for the entire batch before executing it.
 use {
     crate::{
-        Approval, Error, Host, Result, ToolAudience, ToolCatalog, ToolOutcome, ToolSource, Turn,
+        Approval, Error, Host, Result, StateError, ToolAudience, ToolCatalog, ToolOutcome,
+        ToolSource, Turn,
         catalog::{normalize, tool_name},
+        clock::{Clock, wait},
     },
     moonkit_llm::{AgentToolControls, LlmProvider, ToolChoice, ToolMode, ToolRegistryMode},
     serde_json::{Value, json},
     std::{
-        collections::{BTreeSet, HashSet},
+        collections::{BTreeMap, BTreeSet, HashSet},
         sync::Arc,
     },
 };
@@ -21,9 +23,21 @@ pub(super) enum Registry {
     },
 }
 
+/// What a run has activated so far. Keep each tool's provenance, so a name
+/// that now belongs to another source needs a new approval.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) enum Visible {
+    Full,
+    Lazy(BTreeMap<String, ToolSource>),
+}
+
 // Only an approved, successful internal lookup can construct this token.
 // Never infer activation from model-facing or hook-rewritten JSON.
-pub(super) struct Activation(String);
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct Activation {
+    name: String,
+    source: ToolSource,
+}
 
 pub(super) struct Discovery {
     pub outcome: ToolOutcome,
@@ -109,6 +123,41 @@ impl Registry {
         })
     }
 
+    pub fn visible(&self) -> Visible {
+        let Self::Lazy { catalog, active } = self else {
+            return Visible::Full;
+        };
+        Visible::Lazy(
+            active
+                .iter()
+                .filter_map(|name| Some((name.clone(), catalog.source(name)?.clone())))
+                .collect(),
+        )
+    }
+
+    /// Show the saved tools again, as far as the supplied catalog still
+    /// holds them. The model has to activate any other one again.
+    pub fn restore(&mut self, saved: Visible) -> Result<(), StateError> {
+        match (self, saved) {
+            (Self::Full(_), Visible::Full) => Ok(()),
+            (Self::Lazy { catalog, active }, Visible::Lazy(tools)) => {
+                active.extend(
+                    tools
+                        .into_iter()
+                        .filter(|(name, source)| catalog.source(name) == Some(source))
+                        .map(|(name, _)| name),
+                );
+                Ok(())
+            },
+            (Self::Lazy { .. }, Visible::Full) => Err(StateError::RegistryMode {
+                saved: ToolRegistryMode::Full,
+            }),
+            (Self::Full(_), Visible::Lazy(_)) => Err(StateError::RegistryMode {
+                saved: ToolRegistryMode::Lazy,
+            }),
+        }
+    }
+
     fn is_empty(&self) -> bool {
         match self {
             Self::Full(schemas) => schemas.is_empty(),
@@ -118,12 +167,21 @@ impl Registry {
 
     // An explicit host-selected tool is visible on the first request.
     // Subject it to the same exposure gate as name-based activation.
-    pub async fn prepare(&mut self, turn: &Turn, host: &dyn Host) -> Result<()> {
+    pub async fn prepare(
+        &mut self,
+        turn: &Turn,
+        host: &dyn Host,
+        clock: Option<&Clock<'_>>,
+    ) -> Result<()> {
         let (Self::Lazy { catalog, active }, Some(ToolChoice::Tool { name })) =
             (self, &turn.controls.tool_choice)
         else {
             return Ok(());
         };
+        // A resumed run keeps the approval of a tool it already shows.
+        if active.contains(name) {
+            return Ok(());
+        }
         if name == SEARCH || Self::mode(turn, turn.provider.as_ref()) == ToolMode::Off {
             return Ok(());
         }
@@ -131,10 +189,9 @@ impl Registry {
             .entries
             .get(name)
             .ok_or_else(|| Error::InvalidTools(format!("unavailable tool {name}")))?;
-        if let Approval::Deny(reason) = host
-            .approve_activation(name, &entry.source, entry.audience)
-            .await
-        {
+        let work = clock.map(Clock::work);
+        let approval = host.approve_activation(name, &entry.source, entry.audience);
+        if let Approval::Deny(reason) = wait(work.as_ref(), approval).await {
             return Err(Error::Blocked(reason));
         }
         active.insert(name.clone());
@@ -290,7 +347,10 @@ impl Registry {
             schema["hint"] = "Call this tool directly on the next iteration.".into();
             return Ok(Some(Discovery {
                 outcome: ToolOutcome::Success(schema),
-                activation: Some(Activation(target.into())),
+                activation: Some(Activation {
+                    name: target.into(),
+                    source: entry.source.clone(),
+                }),
             }));
         }
         let Some(query) = args["query"].as_str() else {
@@ -305,8 +365,11 @@ impl Registry {
     }
 
     pub fn activate(&mut self, activation: Activation) {
-        if let Self::Lazy { active, .. } = self {
-            active.insert(activation.0);
+        // A saved lookup can name a tool that has since been replaced.
+        if let Self::Lazy { catalog, active } = self
+            && catalog.source(&activation.name) == Some(&activation.source)
+        {
+            active.insert(activation.name);
         }
     }
 }

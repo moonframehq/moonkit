@@ -15,7 +15,7 @@ use {
     super::{Scope, SubAgentOutcome},
     crate::{
         AgentRunResult, Approval, Error, Host, Result, RunnerEvent, ToolExecution, ToolHookAction,
-        ToolOutcome,
+        ToolOutcome, ToolReport,
     },
 };
 
@@ -91,6 +91,7 @@ impl Host for Observer<'_> {
                 .counters
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tally
                 .usage
                 .saturating_add_assign(usage),
             RunnerEvent::Thinking
@@ -168,6 +169,13 @@ impl Host for Observer<'_> {
 
     async fn execute(&self, call: &ToolCall) -> ToolOutcome {
         self.scope.host.execute(&self.scope.call(call)).await
+    }
+
+    async fn execute_reported(&self, call: &ToolCall) -> ToolReport {
+        self.scope
+            .host
+            .execute_reported(&self.scope.call(call))
+            .await
     }
 
     async fn after_tool_call(&self, call: &ToolCall, execution: ToolExecution<'_>) {

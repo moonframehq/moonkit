@@ -15,7 +15,7 @@ pub enum ToolAudience {
 }
 
 /// Private execution identity assigned by the host at registration.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum ToolSource {
     /// Bare schemas in [crate::Turn::tools] carry no provenance.
@@ -54,6 +54,8 @@ impl Entry {
                 | Error::Interrupted(_)
                 | Error::IterationLimit(_)
                 | Error::InvalidTools(_)
+                | Error::State(_)
+                | Error::Uncertain { .. }
                 | Error::VisionUnsupported
                 | Error::Provider(_) => Error::InvalidTools("tool schema unavailable".into()),
             })?;

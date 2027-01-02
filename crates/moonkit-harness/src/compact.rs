@@ -275,6 +275,7 @@ pub(super) async fn compact(
                 .await?;
             if selected.is_some() {
                 portable(&mut middle);
+                host.strip_notes(&mut middle);
             }
             let provider = selected.as_ref().unwrap_or(provider);
             check_stop(stop)?;

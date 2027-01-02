@@ -123,6 +123,10 @@ impl Host for Silent<'_> {
         }
     }
 
+    fn strip_notes(&self, messages: &mut [ChatMessage]) {
+        self.host.strip_notes(messages);
+    }
+
     async fn before_llm_call(
         &self,
         id: &ProviderIdentity,
