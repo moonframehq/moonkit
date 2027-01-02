@@ -24,13 +24,18 @@ fn matches_model_prefix(model: &str, prefixes: &[&str]) -> bool {
         .any(|prefix| raw.starts_with(prefix) || capability.starts_with(prefix))
 }
 
+pub(super) struct ResponsesBody {
+    pub(super) fields: serde_json::Value,
+    pub(super) tools: Option<std::sync::Arc<Vec<serde_json::Value>>>,
+}
+
 impl Provider {
     pub(super) fn prepare_responses_sse_body(
         &self,
         messages: Vec<ChatMessage>,
         tools: &[serde_json::Value],
         options: &AgentToolControls,
-    ) -> moonkit_llm::Result<serde_json::Value> {
+    ) -> ResponsesBody {
         let (instructions, input) =
             split_responses_instructions_and_input_for_model(&self.model, messages);
         let mut body = serde_json::json!({
@@ -50,15 +55,28 @@ impl Provider {
         {
             body["prompt_cache_key"] = serde_json::Value::String(cache_key);
         }
+        let mut shared = None;
         if !tools.is_empty() {
-            let mut converted = self
+            let converted = self
                 .endpoint
                 .schemas
                 .responses(tools, self.needs_strict_tools());
-            for function in &mut converted {
-                self.apply_tool_policy(function);
+            // WebSockets edit the JSON tree. Keep an owned list there and
+            // whenever provider policy needs to rewrite the cached schemas.
+            if matches!(self.channel, super::Channel::Sse)
+                && !self.rejects_null_in_enums()
+                && !self.omits_strict_tool_field()
+            {
+                // Preserve the field's position for the streaming serializer.
+                body["tools"] = serde_json::Value::Null;
+                shared = Some(converted);
+            } else {
+                let mut converted = std::sync::Arc::unwrap_or_clone(converted);
+                for function in &mut converted {
+                    self.apply_tool_policy(function);
+                }
+                body["tools"] = serde_json::Value::Array(converted);
             }
-            body["tools"] = serde_json::Value::Array(converted);
         }
 
         if matches!(self.endpoint.backend, super::backend::Backend::Codex(_)) {
@@ -81,10 +99,16 @@ impl Provider {
             if let Some(effort) = self.reasoning_effort {
                 body["reasoning"] = serde_json::json!({"effort":effort.as_str()});
             }
-            return Ok(body);
+            return ResponsesBody {
+                fields: body,
+                tools: shared,
+            };
         }
         self.apply_reasoning_effort_responses(&mut body);
-        Ok(body)
+        ResponsesBody {
+            fields: body,
+            tools: shared,
+        }
     }
 
     /// For OpenRouter Anthropic models, inject `cache_control` breakpoints

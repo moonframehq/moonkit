@@ -41,7 +41,8 @@ fn schema_hits_require_the_same_format_strictness_and_active_definitions() {
     let first = last();
     let mut cached = schemas.responses(&tools, true);
     assert!(first.zip(last()).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b)));
-    cached[0]["description"] = json!("changed by caller");
+    assert!(Arc::ptr_eq(&original, &cached));
+    Arc::make_mut(&mut cached)[0]["description"] = json!("changed by caller");
     assert_eq!(schemas.responses(&tools, true), original);
     assert_eq!(schemas.responses(&tools, false)[0]["strict"], false);
     assert_eq!(schemas.chat(&tools, false)[0]["function"]["name"], "a");
