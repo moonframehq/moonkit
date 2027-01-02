@@ -15,6 +15,7 @@ use {
         collections::{BTreeMap, BTreeSet},
         convert::Infallible,
         io::{self, Read},
+        ops::Bound,
         sync::{Arc, Mutex, MutexGuard, PoisonError},
     },
 };
@@ -60,9 +61,12 @@ struct Records {
     receipts: BTreeMap<SubmissionKey, Receipt>,
     runs: BTreeMap<RunId, Run>,
     checkpoints: BTreeMap<RunId, Checkpoint>,
-    kept: BTreeMap<(RunId, TaskId), Kept>,
+    kept: BTreeMap<RunId, BTreeMap<TaskId, Kept>>,
     entries: BTreeMap<(ConversationId, Head), Entry>,
+    /// Only the open ones, which every commit reads.
     effects: BTreeMap<EffectId, Effect>,
+    /// The others, which the journal may still list.
+    settled: BTreeSet<EffectId>,
     evidence: BTreeMap<EffectId, Payload>,
     contents: BTreeMap<Content, Arc<[u8]>>,
 }
@@ -220,24 +224,27 @@ impl Saved {
 
     /// Whether the journal can take what `changes` adds to it.
     fn has_room(&self, changes: &Changes) -> bool {
-        let mut open = self.records.effects.clone();
-        open.extend(changes.effects.iter().map(|e| (e.id.clone(), e.clone())));
-        let adds = changes
-            .effects
-            .iter()
-            .any(|e| e.needs_journal() && !self.records.effects.contains_key(&e.id));
-        let entries = open.values().filter(|e| e.needs_journal());
-        let sizes = entries
-            .map(|e| JournalEntry::from(e).bytes())
-            .collect::<Vec<_>>();
-        !adds
-            || sizes.len() <= MAX_JOURNAL_ENTRIES
-                && sizes.iter().sum::<usize>() <= MAX_JOURNAL_BYTES
+        let open = &self.records.effects;
+        let after = changes.effects.iter().filter(|e| e.needs_journal());
+        if after.clone().all(|e| open.contains_key(&e.id)) {
+            return true;
+        }
+        let same = open.values().filter(|e| e.needs_journal());
+        let same = same.filter(|e| changes.effects.iter().all(|new| new.id != e.id));
+        let (entries, bytes) = same.chain(after).fold((0, 0), |(entries, bytes), e| {
+            (entries + 1, bytes + JournalEntry::from(e).bytes())
+        });
+        entries <= MAX_JOURNAL_ENTRIES && bytes <= MAX_JOURNAL_BYTES
     }
 
     fn restore_journal(&mut self, at: UnixMillis) {
+        let Records {
+            effects, settled, ..
+        } = &mut self.records;
         for (id, entry) in &self.journal {
-            let effects = &mut self.records.effects;
+            if settled.contains(id) {
+                continue;
+            }
             effects
                 .entry(id.clone())
                 .or_insert_with(|| entry.clone().into_uncertain(at));
@@ -304,6 +311,7 @@ impl Records {
             kept: BTreeMap::new(),
             entries: BTreeMap::new(),
             effects: BTreeMap::new(),
+            settled: BTreeSet::new(),
             evidence: BTreeMap::new(),
             contents: BTreeMap::new(),
         }
@@ -357,12 +365,7 @@ impl Records {
                 .cloned(),
             receipt: receipt.cloned(),
             run: run.cloned(),
-            effects: self
-                .effects
-                .values()
-                .filter(|e| e.is_open())
-                .cloned()
-                .collect(),
+            effects: self.effects.values().cloned().collect(),
         }
     }
 
@@ -378,6 +381,7 @@ impl Records {
             entries,
             // They still have to be reviewed.
             effects: _,
+            settled: _,
             evidence: _,
             // The next open removes what nothing names any more.
             contents: _,
@@ -387,7 +391,7 @@ impl Records {
         entries.retain(|(conversation, _), _| conversation != id);
         runs.retain(|_, run| run.conversation != *id);
         checkpoints.retain(|run, _| runs.contains_key(run));
-        kept.retain(|(run, _), _| runs.contains_key(run));
+        kept.retain(|run, _| runs.contains_key(run));
     }
 
     fn write(&mut self, changes: Changes) {
@@ -409,7 +413,7 @@ impl Records {
             self.purge(&id);
         }
         if let Some(id) = forget {
-            self.kept.retain(|(run, _), _| *run != id);
+            self.kept.remove(&id);
         }
         self.session = session;
         self.conversations
@@ -421,19 +425,24 @@ impl Records {
         self.runs.extend(run.map(|r| (r.id.clone(), r)));
         self.checkpoints
             .extend(checkpoint.map(|c| (c.header.run.clone(), c)));
-        let kept = kept.into_iter();
-        self.kept
-            .extend(kept.map(|k| ((k.header.run.clone(), k.header.task.clone()), k)));
+        for kept in kept {
+            let of_run = self.kept.entry(kept.header.run.clone()).or_default();
+            of_run.insert(kept.header.task.clone(), kept);
+        }
         let entries = entries.into_iter();
         self.entries
             .extend(entries.map(|e| ((e.header.conversation.clone(), e.header.head), e)));
         self.evidence
             .extend(evidence.map(|e| (e.effect, e.payload)));
-        for closed in effects.iter().filter(|e| !e.is_open()) {
-            self.evidence.remove(&closed.id);
+        for effect in effects {
+            if effect.is_open() {
+                self.effects.insert(effect.id.clone(), effect);
+                continue;
+            }
+            self.effects.remove(&effect.id);
+            self.evidence.remove(&effect.id);
+            self.settled.insert(effect.id);
         }
-        self.effects
-            .extend(effects.into_iter().map(|e| (e.id.clone(), e)));
     }
 }
 
@@ -466,8 +475,12 @@ impl StoreReader for MemoryReader {
 
     fn kept(&self, run: &RunId) -> Result<Vec<Kept>, Infallible> {
         let saved = lock(&self.shared);
-        let kept = saved.records.kept.values();
-        Ok(kept.filter(|k| k.header.run == *run).cloned().collect())
+        let kept = saved.records.kept.get(run);
+        Ok(kept
+            .into_iter()
+            .flat_map(BTreeMap::values)
+            .cloned()
+            .collect())
     }
 
     fn evidence(&self, effect: &EffectId) -> Result<Option<Payload>, Infallible> {
@@ -490,10 +503,10 @@ impl StoreReader for MemoryReader {
         limit: usize,
     ) -> Result<Vec<Entry>, Infallible> {
         let saved = lock(&self.shared);
-        let entries = saved.records.entries.values();
-        let newer =
-            entries.filter(|e| e.header.conversation == *conversation && e.header.head > after);
-        Ok(newer.take(limit).cloned().collect())
+        let after = Bound::Excluded((conversation.clone(), after));
+        let later = saved.records.entries.range((after, Bound::Unbounded));
+        let later = later.take_while(|((of, _), _)| of == conversation);
+        Ok(later.take(limit).map(|(_, entry)| entry.clone()).collect())
     }
 
     fn content(&self, content: Content) -> Result<Option<Box<dyn Read + Send>>, Infallible> {
@@ -593,7 +606,7 @@ impl StoreWriter for MemoryWriter {
             let Saved {
                 records, journal, ..
             } = &mut *saved;
-            journal.retain(|id, _| records.effects.get(id).is_some_and(Effect::is_open));
+            journal.retain(|id, _| records.effects.contains_key(id));
         }
         Ok(())
     }
