@@ -49,8 +49,6 @@ pub struct SqliteWriter {
     removable: Vec<EffectId>,
     /// Content files that may not be on the disk yet.
     unsynced_content: BTreeSet<PathBuf>,
-    /// How many were staged, to name the next.
-    staged: u64,
     /// The log's length at which to try the next checkpoint.
     checkpoint_at: u64,
     // Last, so that it is released after the connection closes.
@@ -224,7 +222,6 @@ impl SqliteWriter {
             unsynced: Vec::new(),
             removable: Vec::new(),
             unsynced_content: BTreeSet::new(),
-            staged: 0,
             checkpoint_at: LOG_GROWTH,
             _lock: lock,
         };
@@ -450,8 +447,7 @@ impl StoreWriter for SqliteWriter {
 
     fn stage(&mut self) -> Result<StagedContent> {
         self.usable()?;
-        self.staged += 1;
-        StagedContent::create(&self.files.content, self.staged)
+        StagedContent::create(&self.files.content)
     }
 
     fn keep(&mut self, staged: StagedContent) -> Result<Content> {

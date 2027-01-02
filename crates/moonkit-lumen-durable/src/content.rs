@@ -12,6 +12,7 @@ use {
         io::{self, Read, Write},
         path::{Path, PathBuf},
     },
+    uuid::Uuid,
 };
 
 const STAGED: &str = "staged-";
@@ -26,11 +27,12 @@ pub struct StagedContent {
 }
 
 impl StagedContent {
-    /// `number` tells it apart from others of the same writer. Opening a
-    /// session removes those an earlier writer left.
-    pub(crate) fn create(directory: &Path, number: u64) -> Result<Self> {
+    /// Opening a session removes those an earlier writer left. That writer's
+    /// copy can still be running, perhaps in another process, and removes its
+    /// file once more when it ends. So no two ever share a name.
+    pub(crate) fn create(directory: &Path) -> Result<Self> {
         files::ensure_directory(directory)?;
-        let path = directory.join(format!("{STAGED}{number}"));
+        let path = directory.join(format!("{STAGED}{}", Uuid::new_v4()));
         Ok(Self {
             file: files::create(&path)?,
             hasher: ContentHasher::default(),

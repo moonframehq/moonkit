@@ -6,7 +6,11 @@ use {
         SessionScope, Store, StoreReader, StoreWriter, Target, Transition,
     },
     rusqlite::{Connection, config::DbConfig},
-    std::{collections::BTreeSet, fs, io},
+    std::{
+        collections::BTreeSet,
+        fs,
+        io::{self, Write},
+    },
     tempfile::TempDir,
 };
 
@@ -143,6 +147,20 @@ fn opening_removes_content_that_nothing_names() {
         ATTACHED
     );
     assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+}
+
+#[test]
+fn a_copy_left_from_an_earlier_writer_cannot_remove_a_new_one() {
+    let sandbox = Sandbox::crashed();
+    let mut earlier = sandbox.open('a');
+    let left = earlier.stage().unwrap();
+    drop(earlier);
+    let mut writer = sandbox.open('a');
+    let mut staged = writer.stage().unwrap();
+    staged.write_all(b"new").unwrap();
+    drop(left);
+    let content = writer.keep(staged).unwrap();
+    assert_eq!(read(&writer, content).unwrap().unwrap(), b"new");
 }
 
 #[test]
