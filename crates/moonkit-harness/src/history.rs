@@ -3,6 +3,7 @@
 //! prefix, and a returning primary does not own a fallback's tool calls.
 
 use {
+    crate::Host,
     moonkit_llm::ChatMessage,
     std::{
         borrow::Cow,
@@ -63,16 +64,44 @@ fn sanitize(messages: &mut [ChatMessage], foreign: impl Fn(usize) -> bool) {
     }
 }
 
-/// The original history belongs to slot zero. Slots distinguish even two
+/// A run's first messages belong to slot zero. Slots distinguish even two
 /// instances with identical model names. Never use a bare model ID here.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Origins {
     switches: Vec<(usize, usize)>,
+    /// How many messages come from earlier runs.
+    past: usize,
 }
 
 impl Origins {
+    /// Owns messages that no destination of the run may see in full.
+    pub const NOBODY: usize = usize::MAX;
+
+    pub fn new(past: usize) -> Self {
+        Self {
+            switches: Vec::new(),
+            past,
+        }
+    }
+
+    pub fn past(&self) -> usize {
+        self.past
+    }
+
     pub fn current(&self) -> usize {
         self.switches.last().map_or(0, |&(_, slot)| slot)
+    }
+
+    /// The slot that owns the message at `index`.
+    pub fn owner(&self, index: usize) -> usize {
+        let before = self.switches.partition_point(|&(start, _)| start <= index);
+        before.checked_sub(1).map_or(0, |n| self.switches[n].1)
+    }
+
+    /// Every slot that owns part of the history.
+    pub fn owners(&self) -> impl Iterator<Item = usize> + '_ {
+        let slots = self.switches.iter().map(|&(_, slot)| slot);
+        std::iter::once(0).chain(slots.filter(|slot| *slot != Self::NOBODY))
     }
 
     pub fn answered(&mut self, start: usize, slot: usize) {
@@ -102,13 +131,33 @@ impl Origins {
         Cow::Owned(copy)
     }
 
+    /// [Self::view] for a request, which also lacks what the host hid from
+    /// other destinations in earlier runs.
+    pub fn request<'a>(
+        &self,
+        host: &dyn Host,
+        messages: &'a [ChatMessage],
+        slot: usize,
+    ) -> Cow<'a, [ChatMessage]> {
+        let mut view = self.view(messages, slot);
+        if matches!(view, Cow::Borrowed(_)) {
+            return view;
+        }
+        let ends = self.switches.iter().map(|&(start, _)| start);
+        let mut from = 0;
+        for end in ends.chain([self.past]).map(|end| end.min(self.past)) {
+            if from < end && self.owner(from) != slot {
+                host.strip_notes(&mut view.to_mut()[from..end]);
+            }
+            from = from.max(end);
+        }
+        view
+    }
+
     pub fn prepare(&self, messages: &mut [ChatMessage], slot: usize) {
         if self.switches.is_empty() && slot == 0 {
             return;
         }
-        sanitize(messages, |index| {
-            let before = self.switches.partition_point(|&(start, _)| start <= index);
-            before.checked_sub(1).map_or(0, |n| self.switches[n].1) != slot
-        });
+        sanitize(messages, |index| self.owner(index) != slot);
     }
 }

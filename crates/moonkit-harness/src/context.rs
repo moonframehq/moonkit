@@ -3,6 +3,7 @@ mod bound;
 use {
     crate::Result,
     moonkit_llm::{ChatMessage, ContentPart, UserContent},
+    std::borrow::Cow,
 };
 /// Encoded data URIs are copied by hooks and providers independently of
 /// vision token costs. Bound both the individual attachment and the prompt.
@@ -148,10 +149,7 @@ pub(super) fn trim_images(
             if index >= history_len {
                 return Err(moonkit_llm::Error::ContextLengthExceeded.into());
             }
-            let old = std::mem::replace(
-                part,
-                ContentPart::Text("[Earlier image omitted to fit the image budget]".into()),
-            );
+            let old = std::mem::replace(part, omitted_image());
             omitted.0.push((index, position, old));
         }
     }
@@ -163,8 +161,50 @@ pub(super) fn trim_images(
 #[derive(Default, Clone)]
 pub(super) struct OmittedImages(Vec<(usize, usize, ContentPart)>);
 
+fn omitted_image() -> ContentPart {
+    ContentPart::Text("[Earlier image omitted to fit the image budget]".into())
+}
+
 impl OmittedImages {
-    pub fn restore_snapshot(&self, history: &mut std::borrow::Cow<'_, [ChatMessage]>) {
+    /// Where they are, as message and part. The images stay out.
+    pub fn positions(&self) -> Vec<(usize, usize)> {
+        self.0
+            .iter()
+            .map(|&(index, part, _)| (index, part))
+            .collect()
+    }
+
+    /// Omit exactly these images again. None if one of them is not there.
+    pub fn take(messages: &mut [ChatMessage], positions: &[(usize, usize)]) -> Option<Self> {
+        let mut omitted = Self::default();
+        for &(index, position) in positions {
+            let ChatMessage::User {
+                content: UserContent::Multimodal(parts),
+                ..
+            } = messages.get_mut(index)?
+            else {
+                return None;
+            };
+            let part = parts.get_mut(position)?;
+            if matches!(part, ContentPart::Text(_)) {
+                return None;
+            }
+            let old = std::mem::replace(part, omitted_image());
+            omitted.0.push((index, position, old));
+        }
+        Some(omitted)
+    }
+
+    /// The message at `index` with its images.
+    pub fn original<'a>(&self, index: usize, message: &'a ChatMessage) -> Cow<'a, ChatMessage> {
+        let mut message = Cow::Borrowed(message);
+        for (_, position, old) in self.0.iter().filter(|(at, ..)| *at == index) {
+            put_back(message.to_mut(), *position, old.clone());
+        }
+        message
+    }
+
+    pub fn restore_snapshot(&self, history: &mut Cow<'_, [ChatMessage]>) {
         if !self.0.is_empty() {
             self.clone().restore(history.to_mut());
         }
@@ -172,15 +212,21 @@ impl OmittedImages {
 
     pub fn restore(self, history: &mut [ChatMessage]) {
         for (index, position, old) in self.0 {
-            if let Some(ChatMessage::User {
-                content: UserContent::Multimodal(parts),
-                ..
-            }) = history.get_mut(index)
-                && let Some(slot) = parts.get_mut(position)
-            {
-                *slot = old;
+            if let Some(message) = history.get_mut(index) {
+                put_back(message, position, old);
             }
         }
+    }
+}
+
+fn put_back(message: &mut ChatMessage, position: usize, old: ContentPart) {
+    if let ChatMessage::User {
+        content: UserContent::Multimodal(parts),
+        ..
+    } = message
+        && let Some(slot) = parts.get_mut(position)
+    {
+        *slot = old;
     }
 }
 

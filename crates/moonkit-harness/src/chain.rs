@@ -8,7 +8,7 @@ use moonkit_llm::{
 };
 
 use crate::{
-    Error, Host, Result, RunnerEvent, Turn, context,
+    AgentLoopLimits, Error, Host, Result, RunnerEvent, Turn, context,
     cooldown::{Availability, Destination},
     error::can_route,
     history::Origins,
@@ -35,10 +35,7 @@ fn routes<'a>(
     let mut probe = None;
     let mut incompatible = None;
     let mut delay: Option<Duration> = None;
-    for (slot, provider) in std::iter::once(&turn.provider)
-        .chain(&turn.fallbacks)
-        .enumerate()
-    {
+    for (slot, provider) in turn.destinations().enumerate() {
         if images && !provider.supports_vision() {
             incompatible.get_or_insert(Error::VisionUnsupported);
             continue;
@@ -82,6 +79,14 @@ fn routes<'a>(
 
 pub(super) struct Chain<'a> {
     stop: Stop<'a>,
+    pub state: ChainState,
+}
+
+/// What earlier requests of this run leave to later ones.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct ChainState {
+    /// Read back from the log of the conversation.
+    #[serde(skip)]
     pub origins: Origins,
     server: u8,
     rate: u8,
@@ -89,11 +94,43 @@ pub(super) struct Chain<'a> {
     pub usage: Usage,
     // Reuse one destination's compacted prefix across its tool iterations.
     // Never forward its private summary to a different fallback.
-    compacted: Option<Compacted>,
+    #[serde(skip)]
+    pub compacted: Option<Arc<Compacted>>,
     flushed: bool,
 }
 
-struct Compacted {
+impl ChainState {
+    pub fn new(limits: &AgentLoopLimits) -> Self {
+        Self {
+            origins: Origins::default(),
+            server: limits.max_server_retries,
+            rate: limits.max_rate_limit_retries,
+            backoff: 1000,
+            usage: Usage::default(),
+            compacted: None,
+            flushed: false,
+        }
+    }
+
+    pub fn is_consistent(&self, messages: usize, slots: usize) -> bool {
+        self.origins.owners().all(|slot| slot < slots)
+            && self
+                .compacted
+                .as_ref()
+                .is_none_or(|cache| cache.destination < slots && cache.source_len <= messages)
+    }
+
+    /// Drop a private summary whose destination is no longer the same.
+    pub fn retain_prefix(&mut self, same: impl Fn(usize) -> bool) {
+        self.compacted = self
+            .compacted
+            .take()
+            .filter(|cache| same(cache.destination));
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct Compacted {
     destination: usize,
     source_len: usize,
     messages: Vec<ChatMessage>,
@@ -111,54 +148,50 @@ impl<'a> Chain<'a> {
         check_stop(&self.stop)
     }
 
-    pub fn new(turn: &Turn, stop: Stop<'a>) -> Self {
-        Self {
-            stop,
-            origins: Origins::default(),
-            server: turn.limits.max_server_retries,
-            rate: turn.limits.max_rate_limit_retries,
-            backoff: 1000,
-            usage: Usage::default(),
-            compacted: None,
-            flushed: false,
-        }
+    pub fn new(stop: Stop<'a>, state: ChainState) -> Self {
+        Self { stop, state }
     }
 
     pub fn invalidate_prefix(&mut self) {
-        self.compacted = None;
+        self.state.compacted = None;
     }
 
-    fn history(&self, turn: &Turn, slot: usize) -> Vec<ChatMessage> {
+    fn history(&self, host: &dyn Host, turn: &Turn, slot: usize) -> Vec<ChatMessage> {
         let Some(compacted) = self
+            .state
             .compacted
             .as_ref()
             .filter(|cache| cache.destination == slot)
         else {
-            return self.origins.view(&turn.messages, slot).into_owned();
+            return self
+                .state
+                .origins
+                .request(host, &turn.messages, slot)
+                .into_owned();
         };
         let mut messages = compacted.messages.clone();
         if compacted.source_len == turn.messages.len() {
             return messages;
         }
-        if self.origins.owns_suffix(compacted.source_len, slot) {
+        if self.state.origins.owns_suffix(compacted.source_len, slot) {
             messages.extend_from_slice(&turn.messages[compacted.source_len..]);
         } else {
             // Foreign tool IDs must be reassigned against all existing IDs.
-            let history = self.origins.view(&turn.messages, slot);
+            let history = self.state.origins.request(host, &turn.messages, slot);
             messages.extend_from_slice(&history[compacted.source_len..]);
         }
         messages
     }
 
     fn delay(&mut self, error: &ModelError) -> Option<u64> {
-        if self.rate > 0
+        if self.state.rate > 0
             && matches!(
                 error,
                 ModelError::RateLimited { .. } | ModelError::Http { status: 429 }
             )
         {
-            self.rate -= 1;
-            self.backoff = (self.backoff * 2).min(60_000);
+            self.state.rate -= 1;
+            self.state.backoff = (self.state.backoff * 2).min(60_000);
             if let ModelError::RateLimited {
                 retry_after: Some(delay),
             } = error
@@ -169,10 +202,10 @@ impl<'a> Chain<'a> {
                 }
                 return Some(delay.as_nanos().div_ceil(1_000_000).max(1) as u64);
             }
-            return Some(self.backoff);
+            return Some(self.state.backoff);
         }
-        if self.server > 0 && matches!(error, ModelError::NotSent) {
-            self.server -= 1;
+        if self.state.server > 0 && matches!(error, ModelError::NotSent) {
+            self.state.server -= 1;
             return Some(2000);
         }
         None
@@ -205,7 +238,7 @@ impl<'a> Chain<'a> {
             let mut recovered = false;
             loop {
                 self.check_stop()?;
-                let mut messages = self.history(turn, slot);
+                let mut messages = self.history(host, turn, slot);
                 if tools.text {
                     let prompt = format!(
                         "To call a tool output a fenced ```tool_call block containing {{\"tool\":\"name\",\"arguments\":{{...}}}}. Available tools: {}",
@@ -262,13 +295,13 @@ impl<'a> Chain<'a> {
                 };
                 let error = match result {
                     Ok(response) => {
-                        self.usage.saturating_add_assign(&response.usage);
+                        self.state.usage.saturating_add_assign(&response.usage);
                         if allow_empty
                             || !response.tool_calls.is_empty()
                             || response.text.as_ref().is_some_and(|s| !s.trim().is_empty())
                         {
                             turn.circuits.success(&destination, host.now());
-                            self.origins.answered(turn.messages.len(), slot);
+                            self.state.origins.answered(turn.messages.len(), slot);
                             return Ok(Reply {
                                 provider: p.clone(),
                                 response,
@@ -302,23 +335,23 @@ impl<'a> Chain<'a> {
                 }
                 if matches!(error, ModelError::ContextLengthExceeded) && !recovered {
                     self.check_stop()?;
-                    let original = self.origins.view(&turn.messages, slot);
+                    let original = self.state.origins.request(host, &turn.messages, slot);
                     let history = crate::compact::compact(
                         host,
                         turn,
                         p,
                         &original,
                         &self.stop,
-                        &mut self.usage,
-                        &mut self.flushed,
+                        &mut self.state.usage,
+                        &mut self.state.flushed,
                     )
                     .await?;
                     host.event(RunnerEvent::Compacted);
-                    self.compacted = Some(Compacted {
+                    self.state.compacted = Some(Arc::new(Compacted {
                         destination: slot,
                         source_len: turn.messages.len(),
                         messages: history,
-                    });
+                    }));
                     recovered = true;
                     continue;
                 }

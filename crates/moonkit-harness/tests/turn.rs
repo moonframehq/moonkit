@@ -23,6 +23,7 @@ type Request = (Vec<ChatMessage>, Vec<Value>);
 #[derive(Default)]
 struct Script {
     name: &'static str,
+    scope: Option<&'static str>,
     replies: Mutex<VecDeque<Vec<E>>>,
     requests: Mutex<Vec<Request>>,
     completions: Mutex<VecDeque<moonkit_llm::Result<CompletionResponse>>>,
@@ -75,6 +76,10 @@ impl LlmProvider for Script {
             .unwrap()
             .pop_front()
             .expect("unexpected completion")
+    }
+
+    fn history_scope(&self) -> Option<String> {
+        self.scope.map(str::to_owned)
     }
 
     fn supports_vision(&self) -> bool {
@@ -862,12 +867,18 @@ async fn rejected_requests_are_terminal_and_raw_provider_diagnostics_are_discard
 
 #[path = "turn/hooks.rs"]
 mod hooks;
+#[path = "turn/log.rs"]
+mod log;
 
 #[path = "turn/delegation.rs"]
 mod delegation;
 #[path = "turn/memory.rs"]
 mod memory;
 
+#[path = "turn/partial.rs"]
+mod partial;
+#[path = "turn/resume.rs"]
+mod resume;
 #[path = "turn/retry.rs"]
 mod retry;
 
