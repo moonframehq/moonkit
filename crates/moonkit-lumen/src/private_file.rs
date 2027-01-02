@@ -1,0 +1,169 @@
+//! Provider settings, session files and journals must be private. Reject
+//! symlinks and check the owner and permissions of both file and directory.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Could not prepare {}: {source}", path.display())]
+    Prepare {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("{} is not a private file or directory owned by this user", path.display())]
+    NotPrivate { path: PathBuf },
+}
+
+/// Creates `path`'s directory and the empty file when missing, and checks
+/// that both are private.
+pub fn prepare(path: &Path) -> Result<()> {
+    let prepare = |path: &Path| {
+        let path = path.to_owned();
+        move |source| Error::Prepare { path, source }
+    };
+    let directory = path.parent().ok_or_else(|| Error::NotPrivate {
+        path: path.to_owned(),
+    })?;
+    if let Some(parent) = directory.parent() {
+        fs::create_dir_all(parent).map_err(prepare(parent))?;
+    }
+    match create_directory(directory) {
+        Ok(()) => {},
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {},
+        Err(error) => return Err(prepare(directory)(error)),
+    }
+    check(directory, true)?;
+    match create_file(path) {
+        Ok(()) => {},
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {},
+        Err(error) => return Err(prepare(path)(error)),
+    }
+    check(path, false)
+}
+
+#[cfg(unix)]
+fn create_directory(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+#[cfg(not(unix))]
+fn create_directory(path: &Path) -> io::Result<()> {
+    fs::create_dir(path)
+}
+
+#[cfg(unix)]
+fn create_file(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map(drop)
+}
+
+#[cfg(not(unix))]
+fn create_file(path: &Path) -> io::Result<()> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map(drop)
+}
+
+/// Checks that an existing `path` and its parent directory are private without
+/// creating either. Returns `Ok(false)` when either does not exist yet,
+/// `Ok(true)` when both exist and satisfy the private-file policy, or
+/// `Err(Error::NotPrivate)` when an existing directory or file is a symlink,
+/// hard-linked, or accessible to other users.
+pub fn check_existing(path: &Path) -> Result<bool> {
+    let directory = path.parent().ok_or_else(|| Error::NotPrivate {
+        path: path.to_owned(),
+    })?;
+    if !check_if_exists(directory, true)? {
+        return Ok(false);
+    }
+    check_if_exists(path, false)
+}
+
+/// The directory or file must be ours, not a link, and the file must have
+/// one name. Neither may grant the group or others anything: issue
+/// bodies, run messages, and paths go in. Permissions are not repaired;
+/// agent-launcher makes both private, so a shared one passes.
+fn check(path: &Path, directory: bool) -> Result<()> {
+    let metadata = fs::symlink_metadata(path).map_err(|source| Error::Prepare {
+        path: path.to_owned(),
+        source,
+    })?;
+    verify(path, &metadata, directory)
+}
+
+fn check_if_exists(path: &Path, directory: bool) -> Result<bool> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => {
+            return Err(Error::Prepare {
+                path: path.to_owned(),
+                source,
+            });
+        },
+    };
+    verify(path, &metadata, directory)?;
+    Ok(true)
+}
+
+fn verify(path: &Path, metadata: &fs::Metadata, directory: bool) -> Result<()> {
+    let kind = if directory {
+        metadata.is_dir()
+    } else {
+        metadata.is_file()
+    };
+    if !kind || metadata.file_type().is_symlink() || !owned(metadata, directory) {
+        return Err(Error::NotPrivate {
+            path: path.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn owned(metadata: &fs::Metadata, directory: bool) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    metadata.uid() == rustix::process::getuid().as_raw()
+        && metadata.mode() & 0o077 == 0
+        && (directory || metadata.nlink() == 1)
+}
+
+#[cfg(not(unix))]
+fn owned(_: &fs::Metadata, _: bool) -> bool {
+    true
+}
+
+/// Release advisory locks even when a concurrent fork temporarily owns a
+/// duplicate of the same open file description.
+pub(crate) struct Lock(fs::File);
+
+impl Lock {
+    #[cfg(all(test, unix))]
+    pub(crate) fn duplicate(&self) -> io::Result<fs::File> {
+        self.0.try_clone()
+    }
+
+    pub(crate) fn acquired(file: fs::File) -> Self {
+        Self(file)
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}

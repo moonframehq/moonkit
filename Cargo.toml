@@ -27,6 +27,8 @@ wildcard_enum_match_arm            = "deny"
 
 [workspace.dependencies]
 # keep-sorted start
+acp                   = { default-features = false, package = "agent-client-protocol-schema", version = "1.12" }
+anyhow                = "1"
 async-openai          = { default-features = false, features = ["chat-completion-types"], version = "0.32" }
 async-stream          = "0.3"
 async-trait           = "0.1"
@@ -44,18 +46,24 @@ futures-util          = "0.3"
 genai                 = "0.5"
 getrandom             = "0.4"
 json_schema_ast       = "0.3.1"
+globset               = "0.4"
+ignore                = "0.4"
+libc                  = "0.2"
 llama-cpp-2           = { default-features = false, version = "=0.1.145" }
 llama-cpp-sys-2       = { default-features = false, version = "=0.1.145" }
 # Same version as the apps: a program links one Luau.
 mlua                  = { features = ["luau"], version = "0.12.2" }
 moonkit-harness       = { path = "crates/moonkit-harness" }
 moonkit-llm           = { path = "crates/moonkit-llm" }
+moonkit-local         = { path = "crates/moonkit-local" }
 moonkit-provider-setup = { path = "crates/moonkit-provider-setup" }
 moonkit-providers     = { path = "crates/moonkit-providers" }
 moonkit-time          = { path = "crates/moonkit-time" }
 rand                  = "0.10"
+regex                 = "1"
 reqwest               = { default-features = false, features = ["json", "rustls", "stream"], version = "0.13" }
 rusqlite              = { features = ["bundled"], version = "0.41" }
+rustix                = { features = ["fs", "process"], version = "1" }
 schemars              = "1.2"
 secrecy               = { features = ["serde"], version = "0.10" }
 secrecy08             = { package = "secrecy", features = ["serde"], version = "0.8" }
@@ -72,4 +80,6 @@ tracing               = { default-features = false, features = ["std"], version 
 unicode-normalization = "0.1"
 unicode-segmentation  = "1"
 url                   = "2"
+uuid                  = { features = ["serde", "v4"], version = "1" }
+zeroize               = "1"
 # keep-sorted end

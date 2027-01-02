@@ -1,0 +1,82 @@
+[package]
+name = "moonkit-lumen"
+description = "Lumen ACP worker, provider control protocol and local inference service"
+edition.workspace = true
+license = "Apache-2.0"
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+worker = [
+    "dep:acp",
+    "dep:async-trait",
+    "dep:base64",
+    "dep:cap-std",
+    "dep:globset",
+    "dep:ignore",
+    "dep:libc",
+    "dep:moonkit-harness",
+    "dep:moonkit-provider-setup",
+    "dep:moonkit-providers",
+    "dep:regex",
+    "dep:rustix",
+    "dep:secrecy",
+    "dep:secrecy08",
+    "dep:serde_json",
+    "dep:sha2",
+    "dep:tempfile",
+    "dep:thiserror",
+    "dep:tokio",
+    "dep:url",
+    "dep:uuid",
+    "dep:zeroize",
+    "serde/rc",
+]
+local = ["worker", "dep:async-stream", "dep:futures-util", "dep:moonkit-local", "moonkit-provider-setup/local-models"]
+
+[dependencies]
+acp = { optional = true, workspace = true }
+async-trait = { optional = true, workspace = true }
+base64 = { optional = true, workspace = true }
+cap-std = { optional = true, workspace = true }
+globset = { optional = true, workspace = true }
+ignore = { optional = true, workspace = true }
+moonkit-harness = { optional = true, workspace = true }
+moonkit-llm.workspace = true
+moonkit-provider-setup = { features = ["network"], optional = true, workspace = true }
+moonkit-providers = { features = ["http", "websocket"], optional = true, workspace = true }
+regex = { optional = true, workspace = true }
+secrecy = { optional = true, workspace = true }
+secrecy08 = { optional = true, workspace = true }
+serde.workspace = true
+serde_json = { optional = true, workspace = true }
+sha2 = { optional = true, workspace = true }
+tempfile = { optional = true, workspace = true }
+thiserror = { optional = true, workspace = true }
+tokio = { features = ["macros", "sync", "time", "process", "io-util", "fs", "rt", "net"], optional = true, workspace = true }
+url = { optional = true, workspace = true }
+uuid = { optional = true, workspace = true }
+zeroize = { optional = true, workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+async-stream = { optional = true, workspace = true }
+futures-util = { optional = true, workspace = true }
+moonkit-local = { features = ["gguf", "lifecycle"], optional = true, workspace = true }
+rustix = { optional = true, workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { optional = true, workspace = true }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+moonkit-local = { features = ["mlx"], optional = true, workspace = true }
+
+[dev-dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+tokio = { features = ["rt-multi-thread"], workspace = true }

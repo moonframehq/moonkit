@@ -18,6 +18,7 @@ Moonframe to use them.
 | [`moonkit-llm`](crates/moonkit-llm) | Runtime-free model requests, incremental replies, tool calls, token accounting and provider settings |
 | [`moonkit-local`](crates/moonkit-local) | Local prompt formatting, with optional GGUF and Apple Silicon MLX inference and shared model lifecycle |
 | [`moonkit-luau`](crates/moonkit-luau) | The sandboxed Luau state scripts run in: safe libraries, memory and instruction limits, frozen globals |
+| [`moonkit-lumen`](crates/moonkit-lumen) | Lumen provider control protocol, with optional ACP worker and on-device inference |
 | [`moonkit-machine`](crates/moonkit-machine) | Talking to a virtual machine's guest agent, from checking permissions to running commands and sharing its screen |
 | [`moonkit-memory`](crates/moonkit-memory) | Finding notes again by word, by meaning or both, and which text is safe to keep and show to an agent |
 | [`moonkit-oauth`](crates/moonkit-oauth) | Signing in through the user's browser: PKCE, the loopback callback, server discovery, and token requests and replies |

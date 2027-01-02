@@ -203,7 +203,11 @@ pub(super) async fn flush(
     // followed a write, so never continue recovery after unknown delivery.
     match result {
         Err(
-            error @ (Error::Blocked(_) | Error::Cancelled | Error::Interrupted(_) | Error::Timeout),
+            error @ (Error::Blocked(_)
+            | Error::HostBlocked(_)
+            | Error::Cancelled
+            | Error::Interrupted(_)
+            | Error::Timeout),
         ) => Err(error),
         _ => Ok(()),
     }

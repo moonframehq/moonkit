@@ -37,6 +37,10 @@ for crate in "$@"; do
     moonkit-llm|moonkit-harness)
       banned+="|$runtime_and_storage|hyper|ureq|moonkit-providers|moonkit-provider-setup"
       ;;
+    moonkit-lumen)
+      check "$crate" "$runtime_and_storage|hyper|ureq|llama-cpp-2|llama-cpp-sys-2|sysinfo"
+      check "$crate" "llama-cpp-2|llama-cpp-sys-2|sysinfo" --features worker
+      ;;
     moonkit-local)
       check "$crate" "$runtime_and_storage|hyper|ureq|llama-cpp-2|llama-cpp-sys-2|sysinfo"
       ;;

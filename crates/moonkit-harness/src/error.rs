@@ -13,6 +13,10 @@ pub enum Error {
     Timeout,
     #[error("turn blocked by host policy: {0}")]
     Blocked(String),
+    /// A host policy rejection whose concrete cause the host needs to recover.
+    /// Like `Blocked`, it stops the turn and never permits fallback.
+    #[error("turn blocked by host policy: {0}")]
+    HostBlocked(#[source] std::sync::Arc<dyn std::error::Error + Send + Sync>),
     #[error("iteration limit reached ({0})")]
     IterationLimit(usize),
     #[error("invalid tool configuration: {0}")]
