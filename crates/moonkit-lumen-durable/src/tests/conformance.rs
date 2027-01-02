@@ -270,6 +270,7 @@ proofs! {
     a_second_driver_leaves_the_first_alone,
     a_stop_during_a_request_ends_the_run,
     a_stop_during_a_tool_lets_it_end,
+    a_stop_during_an_intent_starts_nothing,
     a_stop_needs_no_provider,
     a_stop_needs_no_readable_state,
     a_stop_needs_no_time,

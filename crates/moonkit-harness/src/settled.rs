@@ -79,7 +79,7 @@ impl<'a> ToolIntent<'a> {
     }
 
     /// The call certainly never started. Everything else may have run, so this
-    /// needs proof: [crate::RunRecorder::tool_intended] had not returned.
+    /// needs proof: [crate::RunRecorder::tool_intended] did not return `Ok`.
     #[must_use]
     pub fn not_dispatched(self) -> SettledTool<'a> {
         SettledTool {

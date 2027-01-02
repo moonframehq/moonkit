@@ -3,7 +3,7 @@
 use {
     super::{
         RunHost,
-        core::Core,
+        core::{Clearance, Core},
         provider::{Purpose, Recorded},
         saved,
     },
@@ -110,8 +110,11 @@ impl<W: StoreWriter> RunRecorder for Recording<'_, W> {
             replay: policy.replay,
             evidence,
         };
-        let intended = self.core.intend(record, &intent.call().id).await;
-        intended.map_err(|error| self.core.fail(error))
+        let intended = self.core.intend(record, intent).await;
+        match intended.map_err(|error| self.core.fail(error))? {
+            Clearance::Start => Ok(()),
+            Clearance::Stopped => Err(Error::Cancelled),
+        }
     }
 
     async fn tool_settled(&self, settled: &SettledTool<'_>) -> Result<()> {

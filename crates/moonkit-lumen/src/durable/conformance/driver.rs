@@ -96,6 +96,7 @@ pub fn proofs<F: DriverFixture>() -> Vec<Proof<F>> {
         a_second_driver_leaves_the_first_alone,
         a_stop_during_a_request_ends_the_run,
         a_stop_during_a_tool_lets_it_end,
+        a_stop_during_an_intent_starts_nothing,
         a_stop_needs_no_provider,
         a_stop_needs_no_readable_state,
         a_stop_needs_no_time,
@@ -399,6 +400,58 @@ async fn a_stop_during_a_tool_lets_it_end<F: DriverFixture>(fixture: F) -> Outco
     finished(&next_run(&place, &session).await?)?;
     let sent = place.outside.sent();
     assert_eq!(sent.last().map(|s| results(&s.messages)), Some(3));
+    Ok(())
+}
+
+/// Stop is committed after the intent of a call but before the runner hears of
+/// either, alone and while another call runs.
+async fn a_stop_during_an_intent_starts_nothing<F: DriverFixture>(fixture: F) -> Outcome {
+    // With two at once, the last call starts when the read is over and the
+    // first edit still runs. No other commit may wait while `drive` is not
+    // polled, or Stop would wait behind it.
+    let alone: fn(&mut moonkit_harness::Turn) = |turn| turn.limits.max_parallel_tools = 1;
+    let beside: fn(&mut moonkit_harness::Turn) = |turn| turn.limits.max_parallel_tools = 2;
+    let cases = [("a", 3, alone, &[][..]), ("c", 6, beside, &["a", "b"][..])];
+    for (held, commits, limits, ran) in cases {
+        let mut met = false;
+        for attempt in 0..100 {
+            let (place, session) =
+                Place::new(&fixture, &format!("{held}-{attempt}"), with_edit).await?;
+            let mut host = place.host("one")?;
+            host.change_turn = limits;
+            place.outside.hang_in(&["a"]);
+            let (clock, intending) = cut_after(commits);
+            let driver = Driver::new(session.clone(), id("one")?, clock);
+            let mut drive = std::pin::pin!(driver.drive(&host));
+            tokio::select! {
+                biased;
+                driven = &mut drive => return Err(format!("{driven:?}").into()),
+                () = intending.notified() => {},
+            }
+            if place.outside.entered().iter().any(|call| call == held) {
+                // The store was so quick that the call began at once.
+                continue;
+            }
+            met = true;
+            driver.stop().await?;
+            place.outside.hang_in(&[]);
+            assert_eq!(drive.await?, Driven::Finished(RunOutcome::Cancelled));
+            // Two intents can return in either order.
+            let mut entered = place.outside.entered();
+            entered.sort();
+            assert_eq!(entered, ran, "{held} was held");
+            assert_eq!(place.outside.ended().len(), ran.len(), "{held} was held");
+            assert!(session.load(Target::Session).await?.effects.is_empty());
+            let messages = chat(&session).await?;
+            let told = told(&messages);
+            assert_eq!(told.len(), 3);
+            for (call, text) in told {
+                assert_eq!(text.contains(DID_NOT_RUN), !ran.contains(&call), "{text}");
+            }
+            break;
+        }
+        assert!(met, "{held} always began at once");
+    }
     Ok(())
 }
 

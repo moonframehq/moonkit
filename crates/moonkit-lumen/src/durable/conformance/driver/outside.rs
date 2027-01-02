@@ -77,6 +77,7 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(super) struct Outside {
     model: Model,
     sent: Mutex<Vec<Sent>>,
+    entered: Mutex<Vec<String>>,
     begun: Mutex<Vec<String>>,
     ended: Mutex<Vec<String>>,
     /// Calls that ran before the store held their intent.
@@ -100,6 +101,7 @@ impl Outside {
         Arc::new(Self {
             model,
             sent: Mutex::default(),
+            entered: Mutex::default(),
             begun: Mutex::default(),
             ended: Mutex::default(),
             unrecorded: Mutex::default(),
@@ -147,6 +149,12 @@ impl Outside {
 
     pub fn sent(&self) -> Vec<Sent> {
         lock(&self.sent).clone()
+    }
+
+    /// Calls the runner let start, in order. Unlike [`Self::begun`] it knows
+    /// them before they look anything up.
+    pub fn entered(&self) -> Vec<String> {
+        lock(&self.entered).clone()
     }
 
     /// Calls that started, in order.
@@ -598,6 +606,7 @@ impl<S: Store> Host for Site<S> {
     }
 
     async fn execute(&self, call: &ToolCall) -> ToolOutcome {
+        lock(&self.outside.entered).push(call.id.clone());
         if !self.is_intended(call).await {
             lock(&self.outside.unrecorded).push(call.id.clone());
         }

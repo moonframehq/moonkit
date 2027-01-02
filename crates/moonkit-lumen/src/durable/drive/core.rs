@@ -51,6 +51,14 @@ pub(super) struct Open {
     pub response: Option<CompletionResponse>,
 }
 
+/// Whether a call whose intent is saved may run.
+#[must_use]
+pub(super) enum Clearance {
+    Start,
+    /// Stop came first. The call is recorded as not run.
+    Stopped,
+}
+
 pub(super) struct Call {
     pub task: TaskId,
     pub effect: Option<(EffectId, Replay)>,
@@ -320,10 +328,18 @@ impl<W: StoreWriter> Core<W> {
         Ok(())
     }
 
-    pub async fn intend(&self, intent: Intent, call: &str) -> Result<(), W::Error> {
-        let task = self.live().calls.get(call).map(|call| call.task.clone());
+    /// Saves that `call` is about to run. Stop can be committed right after,
+    /// while this waits for the store. So it has to be asked once more here:
+    /// the runner does not notice it while another call is still running.
+    pub async fn intend(
+        &self,
+        intent: Intent,
+        call: &ToolIntent<'_>,
+    ) -> Result<Clearance, W::Error> {
+        let id = &call.call().id;
+        let task = self.live().calls.get(id).map(|call| call.task.clone());
         let task = task.ok_or(Rejection::RecordsDisagree)?;
-        let effect = (intent.effect.clone(), intent.replay);
+        let (effect, replay) = (intent.effect.clone(), intent.replay);
         self.signal.send_modify(|signal| signal.running += 1);
         let committed = self
             .commit(Transition::IntendTool {
@@ -336,10 +352,17 @@ impl<W: StoreWriter> Core<W> {
             self.ran();
             return Err(error);
         }
-        if let Some(call) = self.live().calls.get_mut(call) {
-            call.effect = Some(effect);
+        if self.signal.borrow().stopped {
+            let settled = call.clone().not_dispatched();
+            let recorded = self.record_tool(effect, replay, &settled).await;
+            // Only now, since the runner drops this once nothing runs.
+            self.ran();
+            return recorded.map(|()| Clearance::Stopped);
         }
-        Ok(())
+        if let Some(call) = self.live().calls.get_mut(id) {
+            call.effect = Some((effect, replay));
+        }
+        Ok(Clearance::Start)
     }
 
     fn ran(&self) {
