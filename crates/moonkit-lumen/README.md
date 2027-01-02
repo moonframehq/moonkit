@@ -147,6 +147,7 @@ run until the commit before it returned.
 | `RunRecorder::record` with `NextStep::RunTools` | `RecordAttempt` with `Responded`, the state and its records | No tool may run before this. The first one adds the prompt to the log. |
 | `RunRecorder::tool_intended` | `IntendTool` | Its evidence is the `ToolIntent`, which holds the private arguments. Dispatch follows at once, so check for Stop here. |
 | `RunRecorder::tool_settled` after an intent | `RecordTool` | Its result is the `SettledTool`. A timeout or a lost reply is `Uncertain`, whatever the model is told. For a call that may run twice the model goes on and nothing stays open. |
+| A worker was dropped during a call, and its session goes on | `DropRead` for a read, `RecordTool` with `Uncertain` for the rest | A read then runs again. After a restart `IntendTool` alone is enough. |
 | `RunRecorder::tool_settled` without an intent | `RefuseTool` | Refused, or a search of the tool catalog. Neither acts on anything. |
 | `RunRecorder::record` with `NextStep::CallModel` | `Advance` with the state and its records | After a response without tools, `RecordAttempt` takes both instead and `Advance` nothing. An unsettled call refuses this. Return an error to end the turn, and leave the run for review. |
 | The runner returns its answer | `RecordAttempt`, then `Finish` with `Completed` | The first carries the answer and the records of `RunRecorder::finished`, so a crash between them asks for nothing again. Acknowledge only after the second. |

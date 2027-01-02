@@ -84,6 +84,7 @@ pub fn proofs<F: DriverFixture>() -> Vec<Proof<F>> {
         a_lost_answer_uses_up_time,
         a_lost_intent_still_gets_its_result,
         a_lost_request_waits_for_an_answer,
+        a_read_dropped_with_its_driver_runs_again,
         a_read_that_timed_out_holds_nothing_up,
         a_reset_asks_before_the_request_repeats,
         a_reset_leaves_a_log_to_continue,

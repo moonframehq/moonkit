@@ -68,6 +68,13 @@ pub enum Transition {
         effect: EffectId,
         outcome: ToolOutcome,
     },
+    /// Lets a read that this writer dispatched run again, because its worker
+    /// was dropped before it ended. One left by another writer needs no such
+    /// step: [`Self::IntendTool`] then replaces it.
+    DropRead {
+        run: RunId,
+        effect: EffectId,
+    },
     /// Settles a call that never ran: denied, invalid or unknown.
     RefuseTool {
         run: RunId,
@@ -225,9 +232,11 @@ impl Transition {
             | Self::ConfirmRun { run }
             | Self::Stop { run }
             | Self::Finish { run, .. } => Target::Run(run.clone()),
-            Self::ResolveEffect { run, effect, .. } => Target::Effect {
-                run: run.clone(),
-                effect: effect.clone(),
+            Self::DropRead { run, effect } | Self::ResolveEffect { run, effect, .. } => {
+                Target::Effect {
+                    run: run.clone(),
+                    effect: effect.clone(),
+                }
             },
             Self::Hold { .. } | Self::Release => Target::Session,
         }

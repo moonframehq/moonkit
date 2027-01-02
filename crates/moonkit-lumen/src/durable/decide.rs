@@ -65,6 +65,7 @@ pub fn decide(view: View, commit: Commit) -> Result<Decision> {
             effect,
             outcome,
         } => tool::record(Active::new(view, &run)?, &effect, outcome, at),
+        Transition::DropRead { run, effect } => tool::drop_read(view, &run, &effect, at),
         Transition::RefuseTool { run, task, result } => {
             tool::refuse(Active::forward(view, &run)?, &task, result)
         },
@@ -130,6 +131,7 @@ fn moves_forward(transition: &Transition) -> bool {
         | Transition::RecordAttempt { .. }
         | Transition::ResolveAttempt { .. }
         | Transition::RecordTool { .. }
+        | Transition::DropRead { .. }
         | Transition::RefuseTool { .. }
         | Transition::ResolveEffect { .. }
         | Transition::Stop { .. }

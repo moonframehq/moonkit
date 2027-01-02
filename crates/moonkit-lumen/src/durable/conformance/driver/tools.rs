@@ -7,7 +7,7 @@ use {
         reviews, told, with_edit,
     },
     crate::durable::{
-        Evidence, FoundOut, Review, RunHost,
+        Driven, Evidence, FoundOut, Outcome as RunOutcome, Review, RunHost,
         conformance::{Failure, Outcome},
     },
     moonkit_harness::{Delegation, ToolCatalog},
@@ -160,6 +160,43 @@ pub(super) async fn a_lazy_run_can_be_stopped<F: DriverFixture>(fixture: F) -> O
     );
     // Its edit still waits for an answer.
     assert_eq!(reviews(next_run(&place, &session).await?)?.len(), 1);
+    Ok(())
+}
+
+/// The same as after a crash, though the session stays open.
+pub(super) async fn a_read_dropped_with_its_driver_runs_again<F: DriverFixture>(
+    fixture: F,
+) -> Outcome {
+    for stopped in [false, true] {
+        let name = format!("stopped-{stopped}");
+        let (place, session) = Place::new(&fixture, &name, with_edit).await?;
+        let host = place.host("one")?;
+        let driver = driver::<F>(&session, "one")?;
+        place.outside.hang_in(&["b"]);
+        tokio::select! {
+            biased;
+            driven = driver.drive(&host) => return Err(format!("{driven:?}").into()),
+            () = place.outside.reached.notified() => {},
+        }
+        place.outside.hang_in(&[]);
+        if stopped {
+            driver.stop().await?;
+        }
+        let driven = driver.drive(&host).await?;
+        let messages = chat(&session).await?;
+        let [("a", _), ("b", b), ("c", _)] = told(&messages)[..] else {
+            return Err(format!("unpaired: {messages:?}").into());
+        };
+        if stopped {
+            assert_eq!(driven, Driven::Finished(RunOutcome::Cancelled));
+            assert_eq!(place.outside.begun(), ["a", "b"]);
+            continue;
+        }
+        finished(&driven)?;
+        assert!(b.contains("did\":\"b"), "{b}");
+        assert_eq!(place.outside.begun(), ["a", "b", "b", "c"]);
+        assert_eq!(place.outside.sent().len(), 2);
+    }
     Ok(())
 }
 

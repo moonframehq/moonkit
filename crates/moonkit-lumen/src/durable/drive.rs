@@ -408,6 +408,7 @@ impl<W: StoreWriter> Driver<W> {
         let _alone = claim.ok_or(DriveError::Driving)?;
         self.core.reset();
         // Left by a call to this that was dropped.
+        self.drop_reads(host).await?;
         self.end_dropped_work(None).await?;
         match self.proceed(host).await {
             Err(error) => self.explain(host, error).await,
@@ -784,6 +785,30 @@ impl<W: StoreWriter> Driver<W> {
             return Err(error);
         }
         Ok(Driven::Review(reviews))
+    }
+
+    /// Lets the reads this writer no longer runs run again, as they would
+    /// after a crash. A stopped run has no use for them.
+    async fn drop_reads(&self, host: &dyn RunHost) -> Result<(), W::Error> {
+        let (view, run) = self.load().await?;
+        if !matches!(run.phase, Phase::Responded(_)) {
+            return Ok(());
+        }
+        let writer = view.session.generation;
+        for effect in &view.effects {
+            let dropped = effect.run == run.id
+                && effect.in_flight(writer)
+                && effect.replay == Replay::Allowed;
+            if !dropped || !self.may_repeat(host, effect).await? {
+                continue;
+            }
+            self.answer(Transition::DropRead {
+                run: run.id.clone(),
+                effect: effect.id.clone(),
+            })
+            .await?;
+        }
+        Ok(())
     }
 
     /// Records the end of what this writer had running and no longer does. A

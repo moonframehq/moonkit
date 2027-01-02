@@ -145,7 +145,7 @@ pub enum EffectStatus {
         by: Evidence,
         at: UnixMillis,
     },
-    /// A replayable read whose outcome no longer matters, because it ran
+    /// A replayable read whose outcome no longer matters, because it runs
     /// again, its run ended, or the model was told that it failed.
     Retired {
         at: UnixMillis,

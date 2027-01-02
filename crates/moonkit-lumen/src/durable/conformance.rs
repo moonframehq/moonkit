@@ -78,6 +78,7 @@ pub fn cases<F: Fixture>() -> Vec<Case<F>> {
         contents::content_is_kept_by_what_it_is,
         contents::content_nobody_names_outlives_a_hold,
         effects::a_confirmed_failure_settles,
+        effects::a_dropped_read_runs_again,
         effects::a_failure_does_not_settle_an_uncertain_effect,
         effects::a_full_journal_refuses_and_writes_nothing,
         effects::a_lost_model_response_waits_for_review,

@@ -197,6 +197,39 @@ pub(super) fn an_interrupted_read_runs_again_if_both_policies_allow<F: Fixture>(
     Ok(())
 }
 
+pub(super) fn a_dropped_read_runs_again<F: Fixture>(fixture: F) -> Outcome {
+    let drop_read = |effect: &str| -> Result<Transition, super::Failure> {
+        let (run, effect) = (id("one")?, id(effect)?);
+        Ok(Transition::DropRead { run, effect })
+    };
+    let mut script = Script::with_batch(fixture, "one", &["a", "b"])?;
+    script.commit(intend("one", "a", "e1", Replay::Allowed)?)?;
+    script.commit(intend("one", "b", "e2", Replay::Never)?)?;
+    script.commit(drop_read("e1")?)?;
+    assert_eq!(script.open_effects()?, [id("e2")?]);
+    let pending = states(&mut script, "one")?;
+    assert_eq!(pending.first(), Some(&TaskState::Pending));
+    let kept = (
+        String::from("a"),
+        KeptKind::Intent,
+        bytes("before and after"),
+    );
+    assert_eq!(script.kept("one")?, [kept]);
+
+    // Only once, and never an edit.
+    let unknown = Rejection::UnknownEffect { effect: id("e1")? };
+    assert_eq!(script.refused(drop_read("e1")?)?, unknown);
+    let uncertain = Rejection::EffectUncertain { effect: id("e2")? };
+    assert_eq!(script.refused(drop_read("e2")?)?, uncertain);
+    script.commit(record("one", "e2", success(EffectState::Completed))?)?;
+
+    script.commit(intend("one", "a", "e3", Replay::Allowed)?)?;
+    script.commit(record("one", "e3", success(EffectState::Completed))?)?;
+    let head = script.head("one")?;
+    script.commit(advance("one", head)?)?;
+    Ok(())
+}
+
 pub(super) fn a_read_given_up_on_holds_nothing_up<F: Fixture>(fixture: F) -> Outcome {
     let mut script = Script::with_batch(fixture, "one", &["a", "b"])?;
     script.commit(intend("one", "a", "e1", Replay::Allowed)?)?;

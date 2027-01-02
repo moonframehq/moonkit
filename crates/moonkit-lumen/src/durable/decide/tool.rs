@@ -165,6 +165,34 @@ pub(super) fn record(
     }))
 }
 
+/// Takes a read back to before it was dispatched. What it was is kept like
+/// that of an action that did not happen.
+pub(super) fn drop_read(
+    view: View,
+    run: &RunId,
+    id: &EffectId,
+    at: UnixMillis,
+) -> Result<Decision> {
+    let evidence = view.evidence.clone();
+    let mut active = Active::new(view, run)?;
+    if !matches!(active.run.phase, Phase::Responded(_)) {
+        return Err(active.wrong_phase());
+    }
+    let effect = own_effect(&active.effects, run, id)?.clone();
+    if !effect.in_flight(active.writer()) || effect.replay != Replay::Allowed {
+        let effect = id.clone();
+        return Err(Rejection::EffectUncertain { effect });
+    }
+    set_task(&mut active.run, &effect, TaskState::Pending)?;
+    let kept = evidence.map(|intent| Kept::intent(run.clone(), effect.task.clone(), intent));
+    let status = EffectStatus::Retired { at };
+    Ok(write(Reply::Done, Changes {
+        kept: kept.into_iter().collect(),
+        effects: vec![Effect { status, ..effect }],
+        ..active.save()
+    }))
+}
+
 pub(super) fn refuse(mut active: Active, id: &TaskId, result: ToolResult) -> Result<Decision> {
     if !matches!(active.run.phase, Phase::Responded(_)) {
         return Err(active.wrong_phase());
