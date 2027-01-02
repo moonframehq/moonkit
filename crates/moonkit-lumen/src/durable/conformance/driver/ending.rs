@@ -5,13 +5,17 @@ use {
     super::{
         DID_NOT_RUN, DriverFixture, MAY_HAVE_RUN, finished, hangs_once, next_run, one,
         outside::{
-            Model, Place, Reply, TOOL_TIMEOUT, chat, driver, outcome_of, results, saved_run,
+            Model, Place, Reply, TOOL_TIMEOUT, chat, commit, driver, outcome_of, results, saved_run,
         },
         reviews, told, with_edit,
     },
     crate::durable::{
-        Driven, Driver, Evidence, Failure as RunFailure, FoundOut, Outcome as RunOutcome, Review,
-        conformance::{Failure, Outcome, script::id},
+        AttemptOutcome, Driven, Driver, Evidence, Failure as RunFailure, FoundOut, Head,
+        HoldReason, Outcome as RunOutcome, Payload, Replay, Review, RunId, Transition,
+        conformance::{
+            Failure, Outcome,
+            script::{accepted, begin, id, intent},
+        },
     },
     moonkit_llm::ChatMessage,
 };
@@ -164,6 +168,57 @@ pub(super) async fn a_stop_needs_no_provider<F: DriverFixture>(fixture: F) -> Ou
         assert_eq!(place.outside.sent().len(), 1);
         assert_eq!(place.outside.begun(), ["a", "b", "c"]);
     }
+    Ok(())
+}
+
+/// Another version saved the run, which this one cannot read.
+pub(super) async fn a_stop_needs_no_readable_state<F: DriverFixture>(fixture: F) -> Outcome {
+    let (place, session) = Place::new(&fixture, "session", with_edit).await?;
+    let unreadable = Payload::new(u32::MAX, "from another version");
+    let mut response = accepted(&["a", "b"])?;
+    response.state = Some(unreadable.clone());
+    let mut intent = intent("e1", Replay::Never)?;
+    intent.evidence = unreadable;
+    let run = id::<RunId>("one")?;
+    for transition in [
+        begin("one", Head::default())?,
+        Transition::RecordAttempt {
+            run: run.clone(),
+            attempt: 1,
+            outcome: AttemptOutcome::Responded(response),
+        },
+        Transition::IntendTool {
+            run,
+            task: id("a")?,
+            intent,
+        },
+    ] {
+        commit(&session, transition).await?;
+    }
+    session.abandon().await;
+
+    let session = place.open().await?;
+    let host = place.host("one")?;
+    let driver_one = driver::<F>(&session, "one")?;
+    driver_one.stop().await?;
+    assert_eq!(driver_one.drive(&host).await?, CANCELLED);
+    assert!(chat(&session).await?.is_empty());
+
+    // Nothing starts before a look at the session, and at the edit.
+    let [Review::Held { reason, .. }, Review::Effect(_)] = one(driver_one.review(&host).await?)?
+    else {
+        return Err("the session must be held".into());
+    };
+    assert_eq!(reason, HoldReason::Records);
+    driver_one.release().await?;
+    let [Review::Effect(edit)] = one(reviews(next_run(&place, &session).await?)?)? else {
+        return Err("the edit must wait".into());
+    };
+    assert!(place.outside.sent().is_empty());
+    let driver = driver::<F>(&session, "two")?;
+    let done = FoundOut::Done(outcome_of("a"));
+    driver.resolve(&edit, done, Evidence::Person).await?;
+    finished(&driver.drive(&place.host("two")?).await?)?;
     Ok(())
 }
 

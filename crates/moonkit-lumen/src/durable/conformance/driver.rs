@@ -95,6 +95,7 @@ pub fn proofs<F: DriverFixture>() -> Vec<Proof<F>> {
         a_stop_during_a_request_ends_the_run,
         a_stop_during_a_tool_lets_it_end,
         a_stop_needs_no_provider,
+        a_stop_needs_no_readable_state,
         a_stop_needs_no_time,
         a_stop_outlives_its_worker,
         a_summary_is_a_request_of_its_own,

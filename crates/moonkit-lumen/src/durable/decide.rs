@@ -38,7 +38,7 @@ pub fn decide(view: View, commit: Commit) -> Result<Decision> {
         Transition::CreateConversation { conversation } => conversation::create(view, conversation),
         Transition::DeleteConversation { conversation } => conversation::delete(view, conversation),
         Transition::DeleteAnswer { .. } => conversation::delete_answer(view),
-        Transition::Hold { reason } => Ok(conversation::hold(view, reason, at)),
+        Transition::Hold { reason } => Ok(conversation::hold_session(view, reason, at)),
         Transition::Release => Ok(conversation::release(view)),
         Transition::Admit(admit) => admission::admit(view, *admit, at),
         Transition::BeginAttempt {
@@ -99,7 +99,9 @@ pub fn decide(view: View, commit: Commit) -> Result<Decision> {
                 // It sends nothing, but it would overrule a Stop that the
                 // reset lost.
                 Ending::Completed { .. } => Active::forward(view, &run)?,
-                Ending::Failed { .. } | Ending::Cancelled { .. } => Active::new(view, &run)?,
+                Ending::Failed { .. } | Ending::Cancelled { .. } | Ending::Unreadable { .. } => {
+                    Active::new(view, &run)?
+                },
             };
             stop::finish(active, ending, at)
         },
@@ -121,7 +123,7 @@ fn moves_forward(transition: &Transition) -> bool {
         | Transition::ConfirmRun { .. } => true,
         Transition::Finish { ending, .. } => match ending {
             Ending::Completed { .. } => true,
-            Ending::Failed { .. } | Ending::Cancelled { .. } => false,
+            Ending::Failed { .. } | Ending::Cancelled { .. } | Ending::Unreadable { .. } => false,
         },
         Transition::Admit(_)
         | Transition::DeleteConversation { .. }

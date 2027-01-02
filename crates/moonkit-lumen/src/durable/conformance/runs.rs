@@ -7,10 +7,10 @@ use {
         },
     },
     crate::durable::{
-        Admission, ConversationState, Draining, EffectState, Evidence, Finding, Head, HoldReason,
-        KeptKind, Outcome as Ended, Phase, PhaseKind, QueueId, ReceiptState, Rejection, Replay,
-        Reply, Resume, Stopped, StoreReader, Target, Task, Terminal, Told, Transition, UnixMillis,
-        Wait, WaitOn, WakeCause,
+        Admission, ConversationState, Draining, EffectState, Ending, Evidence,
+        Failure as RunFailure, Finding, Head, HoldReason, KeptKind, Outcome as Ended, Phase,
+        PhaseKind, QueueId, ReceiptState, Rejection, Replay, Reply, Resume, SessionStatus, Stopped,
+        StoreReader, Target, Task, Terminal, Told, Transition, UnixMillis, Wait, WaitOn, WakeCause,
     },
     moonkit_llm::Usage,
 };
@@ -436,5 +436,47 @@ pub(super) fn a_changed_head_stops_the_run<F: Fixture>(fixture: F) -> Outcome {
     script.commit(Transition::Hold { reason })?;
     script.restart()?;
     assert_eq!(script.refused(stale)?, Rejection::Held { reason });
+    Ok(())
+}
+
+/// Refusing would keep the slot forever, so a person looks instead.
+pub(super) fn an_unreadable_batch_ends_and_holds_the_session<F: Fixture>(fixture: F) -> Outcome {
+    let failure = RunFailure::Internal;
+    let mut script = Script::new(fixture)?;
+    for (run, effect, stopped, expected) in [
+        ("one", "e1", false, Ended::Failed(failure)),
+        ("two", "e2", true, Ended::Cancelled),
+    ] {
+        script.start(run)?;
+        let task = format!("task-{run}");
+        script.respond(run, &[&task])?;
+        script.commit(intend(run, &task, effect, Replay::Never)?)?;
+        let end = Transition::Finish {
+            run: id(run)?,
+            ending: Ending::Unreadable { failure },
+        };
+        let running = Rejection::EffectInFlight {
+            effect: id(effect)?,
+        };
+        assert_eq!(script.refused(end.clone())?, running);
+        script.commit(record(run, effect, success(EffectState::Completed))?)?;
+        if stopped {
+            script.commit(stop(run)?)?;
+        }
+        script.commit(end)?;
+        assert_eq!(ended(&mut script, &format!("p-{run}"))?, Some(expected));
+        let status = script.load(&Target::Session)?.session.status;
+        let held = SessionStatus::Held {
+            reason: HoldReason::Records,
+            since: script.now,
+        };
+        assert_eq!(status, held);
+        assert!(script.log()?.is_empty());
+        assert!(script.kept(run)?.is_empty());
+        script.commit(Transition::Release)?;
+    }
+    script.commit(Transition::DeleteConversation {
+        conversation: id("chat")?,
+    })?;
     Ok(())
 }

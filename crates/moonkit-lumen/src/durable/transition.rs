@@ -162,6 +162,14 @@ pub enum Ending {
     /// Ends a stopped run once everything it had running has drained. Needs
     /// an addition like `Failed`.
     Cancelled { added: Option<Addition> },
+    /// Ends a run whose batch cannot be closed, because what was saved about
+    /// it cannot be read. Cancelled if Stop came first, otherwise failed by
+    /// `failure`.
+    ///
+    /// The log then keeps what led to the batch and nothing of the batch, so
+    /// no later run knows that its calls may have run. The session is held
+    /// with [`HoldReason::Records`] until a person has looked.
+    Unreadable { failure: Failure },
 }
 
 /// What one step adds to its conversation's log, in the same commit as the

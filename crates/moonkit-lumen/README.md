@@ -174,6 +174,11 @@ with the run.
 Its effect stays open and blocks the session until someone resolves it. History
 is not rewritten then, so tell the next run what was found.
 
+If the checkpoint, the log or a kept result cannot be read, perhaps because
+another version wrote it, nothing can close the batch. Finish with `Unreadable`.
+It frees the conversation and holds the session with `Records`, because no later
+run learns that the calls may have run. Show the person what they were.
+
 If something else changed the conversation under the run, nothing can follow
 it. `Finish` then works without an addition. Commit `Hold`, and show the person which
 calls ran.

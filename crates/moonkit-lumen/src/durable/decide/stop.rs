@@ -4,13 +4,14 @@
 use {
     super::{
         Active, Result,
+        conversation::hold,
         progress::{ensure_idle, ensure_settled},
         tool::ensure_told,
         unchanged, write,
     },
     crate::durable::{
         Answer, Changes, Decision, Draining, Effect, EffectStatus, Ending, Entry, Generation,
-        Outcome, Phase, ReceiptState, Rejection, Reply, Resume, RunId, Stopped, View,
+        HoldReason, Outcome, Phase, ReceiptState, Rejection, Reply, Resume, RunId, Stopped, View,
     },
     moonkit_time::UnixMillis,
 };
@@ -44,7 +45,7 @@ pub(super) fn stop(view: View, id: &RunId, since: UnixMillis) -> Result<Decision
 
 pub(super) fn finish(mut active: Active, ending: Ending, at: UnixMillis) -> Result<Decision> {
     let cancelling = matches!(active.run.phase, Phase::Cancelling { .. });
-    let completed = matches!(ending, Ending::Completed { .. });
+    let follows = active.run.head == active.head;
     let (outcome, added) = match ending {
         Ending::Completed {
             answer,
@@ -52,6 +53,7 @@ pub(super) fn finish(mut active: Active, ending: Ending, at: UnixMillis) -> Resu
             added,
         } => {
             ensure_settled(&active)?;
+            ensure_told(&mut active, added.as_ref())?;
             let outcome = Outcome::Completed(Answer::Kept { answer, until });
             (outcome, added)
         },
@@ -59,12 +61,21 @@ pub(super) fn finish(mut active: Active, ending: Ending, at: UnixMillis) -> Resu
         Ending::Failed { failure, added } => (Outcome::Failed(failure), added),
         Ending::Cancelled { .. } if !cancelling => return Err(active.wrong_phase()),
         Ending::Cancelled { added } => (Outcome::Cancelled, added),
+        Ending::Unreadable { failure } => {
+            ensure_idle(&active)?;
+            hold(&mut active.session, HoldReason::Records, at);
+            let outcome = match cancelling {
+                true => Outcome::Cancelled,
+                false => Outcome::Failed(failure),
+            };
+            return Ok(settle(active, outcome, Vec::new(), at));
+        },
     };
     ensure_idle(&active)?;
     // If something else moved the conversation, nothing of this run can follow
     // it, and refusing would keep the slot forever. The driver knows then that
-    // it must show these calls instead. Such a run cannot have completed.
-    if completed || active.run.head == active.head {
+    // it must show these calls instead.
+    if follows {
         ensure_told(&mut active, added.as_ref())?;
     }
     let entries = active.append(added)?;

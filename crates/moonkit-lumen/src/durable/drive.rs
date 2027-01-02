@@ -50,6 +50,9 @@ pub enum DriveError<E> {
     /// closed. Open it again and drive the run from there.
     #[error(transparent)]
     Session(#[from] HandleError<E>),
+    /// What was saved cannot be read, perhaps because another version wrote
+    /// it. The run goes no further here, but [`Driver::stop`] and another
+    /// `drive` still end it.
     #[error(transparent)]
     Saved(#[from] SavedError),
     /// The runner could not take the saved run up again. Nothing was sent or
@@ -344,6 +347,17 @@ fn failure(error: &moonkit_harness::Error) -> Option<Failure> {
     Some(Failure::Internal)
 }
 
+/// `None` if it failed because saved records are missing, damaged or disagree,
+/// which trying again does not change.
+fn readable<T, E>(read: Result<T, E>) -> Result<Option<T>, E> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(DriveError::Saved(_)) => Ok(None),
+        Err(error) if matches!(error.rejection(), Some(Rejection::RecordsDisagree)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// The batch a run ends with, if it has one.
 fn last_batch(phase: &Phase) -> Option<&Response> {
     match phase {
@@ -456,7 +470,8 @@ impl<W: StoreWriter> Driver<W> {
         let finding = match found {
             FoundOut::NotDone => Finding::NotDone,
             FoundOut::Done(outcome) => {
-                let result = match self.intent(&effect.id).await? {
+                let intent = readable(self.intent(&effect.id).await)?.flatten();
+                let result = match intent {
                     Some(intent) => saved::result(&intent.interrupted().resolved(outcome))?,
                     None => self.lost_result(effect, outcome).await?,
                 };
@@ -476,7 +491,7 @@ impl<W: StoreWriter> Driver<W> {
         self.core.commit(transition).await.map(drop)
     }
 
-    /// The result of an action whose intent was lost in a reset, for the run
+    /// The result of an action whose intent is lost or unreadable, for the run
     /// that made the call if it still waits for one.
     async fn lost_result(
         &self,
@@ -825,8 +840,14 @@ impl<W: StoreWriter> Driver<W> {
 
     async fn cancel(&self, host: &dyn RunHost) -> Result<Driven, W::Error> {
         let (view, run) = self.load().await?;
-        let added = self.unfinished(host, &view, &run).await?;
-        self.end(Ending::Cancelled { added }).await
+        let added = self.unfinished(host, &view, &run).await;
+        let ending = match readable(added)? {
+            Some(added) => Ending::Cancelled { added },
+            None => Ending::Unreadable {
+                failure: Failure::Internal,
+            },
+        };
+        self.end(ending).await
     }
 
     async fn finish(&self, host: &dyn RunHost, end: End) -> Result<Driven, W::Error> {
@@ -838,8 +859,11 @@ impl<W: StoreWriter> Driver<W> {
             },
             End::Failed(failure) => {
                 let (view, run) = self.load().await?;
-                let added = self.unfinished(host, &view, &run).await?;
-                Ending::Failed { failure, added }
+                let added = self.unfinished(host, &view, &run).await;
+                match readable(added)? {
+                    Some(added) => Ending::Failed { failure, added },
+                    None => Ending::Unreadable { failure },
+                }
             },
         };
         self.end(ending).await

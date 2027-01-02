@@ -119,6 +119,7 @@ pub fn cases<F: Fixture>() -> Vec<Case<F>> {
         runs::a_stopped_parked_run_keeps_its_batch,
         runs::a_stopped_run_keeps_the_calls_that_ran,
         runs::a_wait_expires_once,
+        runs::an_unreadable_batch_ends_and_holds_the_session,
         runs::completion_before_stop_wins,
         runs::late_results_after_stop_only_reconcile,
         runs::stop_before_completion_wins,

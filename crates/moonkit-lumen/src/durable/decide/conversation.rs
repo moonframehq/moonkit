@@ -4,7 +4,7 @@ use {
     super::{Result, changes, unchanged, write},
     crate::durable::{
         Answer, Changes, Conversation, ConversationId, ConversationState, Decision, Head,
-        HoldReason, Outcome, ReceiptState, Rejection, Reply, SessionStatus, View,
+        HoldReason, Outcome, ReceiptState, Rejection, Reply, Session, SessionStatus, View,
     },
     moonkit_time::UnixMillis,
 };
@@ -64,14 +64,20 @@ pub(super) fn delete_answer(view: View) -> Result<Decision> {
 
 /// A second reason does not replace the first, which the person has not
 /// answered yet.
-pub(super) fn hold(mut view: View, reason: HoldReason, since: UnixMillis) -> Decision {
-    match view.session.status {
-        SessionStatus::Held { .. } => unchanged(Reply::Done),
-        SessionStatus::Open => {
-            view.session.status = SessionStatus::Held { reason, since };
-            write(Reply::Done, changes(view.session))
-        },
+pub(super) fn hold(session: &mut Session, reason: HoldReason, since: UnixMillis) {
+    match session.status {
+        SessionStatus::Held { .. } => {},
+        SessionStatus::Open => session.status = SessionStatus::Held { reason, since },
     }
+}
+
+pub(super) fn hold_session(mut view: View, reason: HoldReason, since: UnixMillis) -> Decision {
+    let before = view.session.status;
+    hold(&mut view.session, reason, since);
+    if view.session.status == before {
+        return unchanged(Reply::Done);
+    }
+    write(Reply::Done, changes(view.session))
 }
 
 pub(super) fn release(mut view: View) -> Decision {
