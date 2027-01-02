@@ -15,6 +15,7 @@ mod ending;
 #[cfg(test)]
 mod growth;
 mod outside;
+mod pausing;
 mod privacy;
 mod tools;
 
@@ -25,6 +26,7 @@ use {
             BACKUP, NOW, Outside, Place, Reply, TOOL_TIMEOUT, chat, cut_after, driver, outcome_of,
             prompt, results, saved_run, trace,
         },
+        pausing::Pausing,
         privacy::*,
         tools::*,
     },
@@ -35,7 +37,7 @@ use {
     crate::durable::{
         Admission, Answer, Destination, DriveError, Driven, Driver, Evidence,
         Failure as RunFailure, FinalAnswer, FoundOut, Guidance, HoldReason, Outcome as RunOutcome,
-        Review, Sessions, Target, submit,
+        Review, Sessions, Target, Transition, submit,
     },
     futures_util::FutureExt,
     moonkit_llm::{ChatMessage, CompactionMode, Error},
@@ -407,51 +409,43 @@ async fn a_stop_during_a_tool_lets_it_end<F: DriverFixture>(fixture: F) -> Outco
 /// Stop is committed after the intent of a call but before the runner hears of
 /// either, alone and while another call runs.
 async fn a_stop_during_an_intent_starts_nothing<F: DriverFixture>(fixture: F) -> Outcome {
+    let fixture = Pausing::new(fixture);
     // With two at once, the last call starts when the read is over and the
-    // first edit still runs. No other commit may wait while `drive` is not
-    // polled, or Stop would wait behind it.
+    // first edit still runs.
     let alone: fn(&mut moonkit_harness::Turn) = |turn| turn.limits.max_parallel_tools = 1;
     let beside: fn(&mut moonkit_harness::Turn) = |turn| turn.limits.max_parallel_tools = 2;
-    let cases = [("a", 3, alone, &[][..]), ("c", 6, beside, &["a", "b"][..])];
-    for (held, commits, limits, ran) in cases {
-        let mut met = false;
-        for attempt in 0..100 {
-            let (place, session) =
-                Place::new(&fixture, &format!("{held}-{attempt}"), with_edit).await?;
-            let mut host = place.host("one")?;
-            host.change_turn = limits;
-            place.outside.hang_in(&["a"]);
-            let (clock, intending) = cut_after(commits);
-            let driver = Driver::new(session.clone(), id("one")?, clock);
-            let mut drive = std::pin::pin!(driver.drive(&host));
-            tokio::select! {
-                biased;
-                driven = &mut drive => return Err(format!("{driven:?}").into()),
-                () = intending.notified() => {},
-            }
-            if place.outside.entered().iter().any(|call| call == held) {
-                // The store was so quick that the call began at once.
-                continue;
-            }
-            met = true;
-            driver.stop().await?;
-            place.outside.hang_in(&[]);
-            assert_eq!(drive.await?, Driven::Finished(RunOutcome::Cancelled));
-            // Two intents can return in either order.
-            let mut entered = place.outside.entered();
-            entered.sort();
-            assert_eq!(entered, ran, "{held} was held");
-            assert_eq!(place.outside.ended().len(), ran.len(), "{held} was held");
-            assert!(session.load(Target::Session).await?.effects.is_empty());
-            let messages = chat(&session).await?;
-            let told = told(&messages);
-            assert_eq!(told.len(), 3);
-            for (call, text) in told {
-                assert_eq!(text.contains(DID_NOT_RUN), !ran.contains(&call), "{text}");
-            }
-            break;
+    for (held, limits, ran) in [("a", alone, &[][..]), ("c", beside, &["a", "b"][..])] {
+        let (place, session) = Place::new(&fixture, held, with_edit).await?;
+        let mut host = place.host("one")?;
+        host.change_turn = limits;
+        place.outside.hang_in(&["a"]);
+        let mut pause = fixture.pause(move |transition| {
+            matches!(transition, Transition::IntendTool { intent, .. }
+                if intent.action.target() == Some(held))
+        });
+        let driver = driver::<Pausing<F>>(&session, "one")?;
+        let mut drive = std::pin::pin!(driver.drive(&host));
+        tokio::select! {
+            driven = &mut drive => return Err(format!("{driven:?}").into()),
+            reached = &mut pause.reached => reached?,
         }
-        assert!(met, "{held} always began at once");
+        // Nobody polls `drive` until Stop has returned.
+        drop(pause);
+        driver.stop().await?;
+        place.outside.hang_in(&[]);
+        assert_eq!(drive.await?, Driven::Finished(RunOutcome::Cancelled));
+        // Calls that run at once can begin in either order.
+        let mut begun = place.outside.begun();
+        begun.sort();
+        assert_eq!(begun, ran, "{held} was held");
+        assert_eq!(place.outside.ended().len(), ran.len(), "{held} was held");
+        assert!(session.load(Target::Session).await?.effects.is_empty());
+        let messages = chat(&session).await?;
+        let told = told(&messages);
+        assert_eq!(told.len(), 3);
+        for (call, text) in told {
+            assert_eq!(text.contains(DID_NOT_RUN), !ran.contains(&call), "{text}");
+        }
     }
     Ok(())
 }
@@ -657,44 +651,36 @@ async fn a_summary_is_a_request_of_its_own<F: DriverFixture>(fixture: F) -> Outc
 
 /// Nothing is uncertain then, so nobody is asked, and both are paid for.
 async fn a_summary_lost_in_a_crash_is_made_again<F: DriverFixture>(fixture: F) -> Outcome {
-    for attempt in 0..100 {
-        let name = format!("session-{attempt}");
-        let (place, session) = Place::new(&fixture, &name, |before, _| match before {
-            0 | 2 => Reply::Fail(Error::ContextLengthExceeded),
-            1 | 3 => Reply::Text("a summary"),
-            _ => Reply::Text("done"),
-        })
-        .await?;
-        let mut host = place.host("one")?;
-        host.change_turn = summarized;
-        // A request and its refusal, the summary, its response and the step
-        // after.
-        let (clock, cut) = cut_after(5);
-        let worker = Driver::new(session.clone(), id("one")?, clock);
-        tokio::select! {
-            biased;
-            driven = worker.drive(&host) => return Err(format!("{driven:?}").into()),
-            () = cut.notified() => {},
-        }
-        drop(worker);
-        session.abandon().await;
-
-        let session = place.open().await?;
-        if saved_run(&session, "one").await?.attempts > 2 {
-            // The store was so quick that the next request began at once.
-            continue;
-        }
-        assert_eq!(place.outside.sent().len(), 2);
-        let answer = finished(&driver::<F>(&session, "one")?.drive(&host).await?)?;
-        place.outside.assert_recorded_first();
-        assert_eq!(place.outside.sent().len(), 5);
-        let twice = USAGE.saturating_add(&USAGE);
-        assert_eq!(answer.usage, twice);
-        let run = saved_run(&session, "one").await?;
-        assert_eq!(run.usage, twice.saturating_add(&USAGE));
-        return Ok(());
+    let fixture = Pausing::new(fixture);
+    let (place, session) = Place::new(&fixture, "session", |before, _| match before {
+        0 | 2 => Reply::Fail(Error::ContextLengthExceeded),
+        1 | 3 => Reply::Text("a summary"),
+        _ => Reply::Text("done"),
+    })
+    .await?;
+    let mut host = place.host("one")?;
+    host.change_turn = summarized;
+    // The step after the summary, whose request is settled by then.
+    let mut pause = fixture.pause(|transition| matches!(transition, Transition::Advance { .. }));
+    let worker = driver::<Pausing<F>>(&session, "one")?;
+    tokio::select! {
+        driven = worker.drive(&host) => return Err(format!("{driven:?}").into()),
+        reached = &mut pause.reached => reached?,
     }
-    Err("the next request always began at once".into())
+    drop((worker, pause));
+    session.abandon().await;
+    assert_eq!(place.outside.sent().len(), 2);
+
+    let session = place.open().await?;
+    let driver = driver::<Pausing<F>>(&session, "one")?;
+    let answer = finished(&driver.drive(&host).await?)?;
+    place.outside.assert_recorded_first();
+    assert_eq!(place.outside.sent().len(), 5);
+    let twice = USAGE.saturating_add(&USAGE);
+    assert_eq!(answer.usage, twice);
+    let run = saved_run(&session, "one").await?;
+    assert_eq!(run.usage, twice.saturating_add(&USAGE));
+    Ok(())
 }
 
 /// Kills the worker around each of its commits in turn. A person who knows

@@ -55,7 +55,7 @@ pub enum HandleError<E> {
 type Result<T, E> = std::result::Result<T, HandleError<E>>;
 
 /// Opens sessions of `S` from async code.
-pub struct Sessions<S>(Arc<S>);
+pub struct Sessions<S>(pub(super) Arc<S>);
 
 impl<S> Clone for Sessions<S> {
     fn clone(&self) -> Self {
