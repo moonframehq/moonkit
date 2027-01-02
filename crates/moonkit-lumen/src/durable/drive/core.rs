@@ -108,6 +108,16 @@ fn count(added: Option<&Addition>) -> usize {
     added.map_or(0, |added| added.entries.len())
 }
 
+/// A response of which only `usage` is known or needed.
+fn only_usage(usage: &Usage) -> CompletionResponse {
+    CompletionResponse {
+        text: None,
+        reasoning: None,
+        tool_calls: Vec::new(),
+        usage: usage.clone(),
+    }
+}
+
 /// Takes a response in without its calls, which will never run.
 fn without_calls(response: CompletionResponse) -> Response {
     let response = CompletionResponse {
@@ -191,6 +201,16 @@ impl<W: StoreWriter> Core<W> {
             .await
     }
 
+    /// The provider is done with a request. The runner hands the response over
+    /// later, unless it cannot use one that is empty or malformed.
+    pub fn answered(&self, attempt: u32, usage: &Usage) {
+        let mut live = self.live();
+        let open = live.attempt.as_mut();
+        if let Some(open) = open.filter(|open| open.number == attempt) {
+            open.response = Some(only_usage(usage));
+        }
+    }
+
     /// Ends a request with a response whose calls, if any, never run.
     pub async fn take_response(
         &self,
@@ -224,13 +244,8 @@ impl<W: StoreWriter> Core<W> {
 
     /// Counts a request that only served the next one, such as a summary.
     pub async fn take_auxiliary(&self, attempt: u32, usage: &Usage) -> Result<(), W::Error> {
-        let response = CompletionResponse {
-            text: None,
-            reasoning: None,
-            tool_calls: Vec::new(),
-            usage: usage.clone(),
-        };
-        self.take_response(attempt, response, None, None).await?;
+        self.take_response(attempt, only_usage(usage), None, None)
+            .await?;
         self.advance(None, None).await
     }
 

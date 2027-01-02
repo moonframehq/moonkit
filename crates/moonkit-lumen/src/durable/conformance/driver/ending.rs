@@ -14,9 +14,10 @@ use {
         HoldReason, Outcome as RunOutcome, Payload, Replay, Review, RunId, Transition,
         conformance::{
             Failure, Outcome,
-            script::{accepted, begin, id, intent},
+            script::{USAGE, accepted, begin, id, intent},
         },
     },
+    moonkit_harness::Delivery,
     moonkit_llm::ChatMessage,
 };
 
@@ -219,6 +220,31 @@ pub(super) async fn a_stop_needs_no_readable_state<F: DriverFixture>(fixture: F)
     let done = FoundOut::Done(outcome_of("a"));
     driver.resolve(&edit, done, Evidence::Person).await?;
     finished(&driver.drive(&place.host("two")?).await?)?;
+    Ok(())
+}
+
+/// The provider is done and was paid, so there is nothing to review.
+pub(super) async fn an_empty_answer_ends_the_run<F: DriverFixture>(fixture: F) -> Outcome {
+    fn says_nothing_first(before: usize, _: &[ChatMessage]) -> Reply {
+        match before {
+            0 => Reply::Text(""),
+            _ => Reply::Text("done"),
+        }
+    }
+    for (name, delivery) in [("stream", Delivery::Stream), ("whole", Delivery::Complete)] {
+        let (place, session) = Place::new(&fixture, name, says_nothing_first).await?;
+        let mut host = place.host("one")?;
+        host.change_turn = match delivery {
+            Delivery::Stream => |_| {},
+            Delivery::Complete => |turn| turn.delivery = Delivery::Complete,
+        };
+        let driven = driver::<F>(&session, "one")?.drive(&host).await?;
+        let failed = RunOutcome::Failed(RunFailure::Provider);
+        assert_eq!(driven, Driven::Finished(failed));
+        assert_eq!(saved_run(&session, "one").await?.usage, USAGE);
+        assert_eq!(place.outside.sent().len(), 1);
+        finished(&next_run(&place, &session).await?)?;
+    }
     Ok(())
 }
 

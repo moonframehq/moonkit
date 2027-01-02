@@ -83,7 +83,11 @@ impl<W: StoreWriter> Recorded<W> {
 
     async fn answered(&self, attempt: u32, usage: &Usage) -> Result<(), Error> {
         match self.purpose {
-            Purpose::Turn | Purpose::Child => Ok(()),
+            Purpose::Turn => {
+                self.core.answered(attempt, usage);
+                Ok(())
+            },
+            Purpose::Child => Ok(()),
             Purpose::Auxiliary => {
                 let counted = self.core.take_auxiliary(attempt, usage).await;
                 counted.map_err(|error| self.give_up(error))

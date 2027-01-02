@@ -99,6 +99,7 @@ pub fn proofs<F: DriverFixture>() -> Vec<Proof<F>> {
         a_stop_needs_no_time,
         a_stop_outlives_its_worker,
         a_summary_is_a_request_of_its_own,
+        an_empty_answer_ends_the_run,
         an_unknown_account_is_nobody_seen_before,
         another_provider_sees_no_private_history,
         every_lost_commit_can_be_recovered,
