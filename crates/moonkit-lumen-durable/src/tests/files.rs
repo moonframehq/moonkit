@@ -1,6 +1,6 @@
 use {
     super::support::*,
-    crate::Error,
+    crate::{Error, files},
     moonkit_lumen::durable::{OpenError, Store, StoreReader, StoreWriter, Target},
     rusqlite::{Connection, config::DbConfig},
     std::{
@@ -123,6 +123,32 @@ fn another_programs_database_is_refused_unchanged() {
         ));
         assert_eq!(fs::read(&files.database).unwrap(), before);
     }
+}
+
+/// Each helper checks what it opened, since a link can appear after the checks
+/// by name.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_linked_file_is_neither_opened_nor_locked_nor_synced() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as symlink_file;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file;
+
+    let root = tempfile::TempDir::new().unwrap();
+    let aside = root.path().join("aside");
+    let link = root.path().join("link");
+    drop(files::create(&aside).unwrap());
+    assert!(files::open(&aside).unwrap().is_some());
+    if let Err(error) = symlink_file(&aside, &link) {
+        // Windows lets only administrators and developers make one.
+        const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+        assert!(cfg!(windows) && error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD));
+        return;
+    }
+    assert!(files::open(&link).is_err());
+    assert!(files::Lock::acquire(&link).is_err());
+    assert!(files::sync_file(&link).is_err());
 }
 
 #[cfg(unix)]

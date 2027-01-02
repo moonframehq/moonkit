@@ -114,12 +114,9 @@ pub(crate) fn sync_directory(path: &Path) -> Result<()> {
 
 pub(crate) fn sync_file(path: &Path) -> Result<()> {
     // Windows syncs only files opened for writing.
-    options()
-        .read(true)
-        .write(true)
-        .open(path)
-        .and_then(|file| file.sync_all())
-        .map_err(at(path))
+    let file = options().read(true).write(true).open(path);
+    let file = verified(path, file.map_err(at(path))?)?;
+    file.sync_all().map_err(at(path))
 }
 
 /// Create what is missing above `root`, from the top. Each name is synced
@@ -211,7 +208,18 @@ pub(crate) fn options() -> OpenOptions {
     options
 }
 
-#[cfg(not(unix))]
+/// Options that open a symlink itself, which [`verified`] then refuses. Windows
+/// has none that fail on one.
+#[cfg(windows)]
+pub(crate) fn options() -> OpenOptions {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let mut options = OpenOptions::new();
+    options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    options
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn options() -> OpenOptions {
     OpenOptions::new()
 }
@@ -231,8 +239,7 @@ pub(crate) fn open(path: &Path) -> Result<Option<File>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(at(path)(error)),
     };
-    verify_file(path, &file.metadata().map_err(at(path))?)?;
-    Ok(Some(file))
+    verified(path, file).map(Some)
 }
 
 /// Remove a file if it exists.
@@ -265,7 +272,7 @@ impl Lock {
             .truncate(false)
             .open(path)
             .map_err(at(path))?;
-        verify_file(path, &file.metadata().map_err(at(path))?)?;
+        let file = verified(path, file)?;
         match file.try_lock() {
             Ok(()) => Ok(Self(file)),
             Err(TryLockError::WouldBlock) => Err(Error::WriterActive { path: path.into() }),
@@ -296,6 +303,12 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(at(path)(error)),
     }
+}
+
+/// Check the file that was opened, which a check by name could miss.
+fn verified(path: &Path, file: File) -> Result<File> {
+    verify_file(path, &file.metadata().map_err(at(path))?)?;
+    Ok(file)
 }
 
 fn verify_file(path: &Path, metadata: &fs::Metadata) -> Result<()> {
