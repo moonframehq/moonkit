@@ -3,7 +3,7 @@ use {
         Attachment, Body, Content, ContentHasher, Destination, Fingerprint, Payload, Session,
         SessionScope, Submission, SubmissionId, SubmissionKind, VerifiedReader,
     },
-    std::io::Read,
+    std::{io::Read, path::PathBuf},
 };
 
 fn attachment(name: &str, media_type: &str, bytes: &[u8]) -> Attachment {
@@ -129,8 +129,15 @@ fn ids_and_scopes_refuse_what_cannot_be_one() {
     let root = std::env::temp_dir().canonicalize().unwrap();
     let scope = |path| SessionScope::new("lumen", path, "s".parse().unwrap());
     assert!(scope(root.clone()).is_ok());
-    for wrong in [root.join("."), root.join(".."), "relative".into()] {
-        assert!(scope(wrong).is_err());
+    // Joining a canonical Windows path would resolve these, so add them as text.
+    let ending = |name: &str| {
+        let mut path = root.clone().into_os_string();
+        path.push(std::path::MAIN_SEPARATOR_STR);
+        path.push(name);
+        PathBuf::from(path)
+    };
+    for wrong in [ending("."), ending(".."), "relative".into()] {
+        assert!(scope(wrong.clone()).is_err(), "{}", wrong.display());
     }
     assert!(SessionScope::new("", root, "s".parse().unwrap()).is_err());
 }
