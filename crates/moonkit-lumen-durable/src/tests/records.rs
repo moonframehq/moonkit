@@ -47,6 +47,21 @@ fn an_unreadable_record_is_an_error_and_never_a_default() {
 }
 
 #[test]
+fn an_unreadable_record_keeps_its_text_to_itself() {
+    let sandbox = Sandbox::closed();
+    edit(&sandbox, "UPDATE runs SET record = '\"private words\"'");
+    let error = sandbox.open('a').load(&Target::Run(id("run"))).unwrap_err();
+    assert!(matches!(error, Error::UnreadableRecord { line: 1, .. }));
+    let mut told = format!("{error:?}");
+    let mut next: Option<&dyn std::error::Error> = Some(&error);
+    while let Some(error) = next {
+        told.push_str(&error.to_string());
+        next = error.source();
+    }
+    assert!(!told.contains("private"), "{told}");
+}
+
+#[test]
 fn an_altered_submission_is_not_read_back() {
     let sandbox = Sandbox::closed();
     edit(

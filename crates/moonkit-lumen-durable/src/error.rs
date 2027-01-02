@@ -1,5 +1,5 @@
 use {
-    moonkit_lumen::durable::{CommitError, OpenError},
+    moonkit_lumen::durable::{CommitError, InvalidId, OpenError},
     std::{io, path::PathBuf},
 };
 
@@ -40,13 +40,16 @@ pub enum Error {
     /// SQLite did not accept a setting that durability depends on.
     #[error("SQLite did not accept {setting}")]
     Setting { setting: &'static str },
-    /// A record is damaged, or no longer satisfies its type.
-    #[error("a record in {table} cannot be read")]
+    /// A record is damaged, or no longer satisfies its type. Carries only the
+    /// position. The decoder's own message can quote private text.
+    #[error("a record in {table} cannot be read at line {line}, column {column}")]
     UnreadableRecord {
         table: &'static str,
-        #[source]
-        source: serde_json::Error,
+        line: usize,
+        column: usize,
     },
+    #[error("the journal names an action that cannot be one")]
+    InvalidEffect(#[from] InvalidId),
     /// A newer program wrote the record.
     #[error("a record in {table} has the unknown format {found}")]
     UnknownFormat { table: &'static str, found: i64 },

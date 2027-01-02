@@ -120,7 +120,11 @@ fn decode<T: DeserializeOwned>(table: &'static str, (format, record): Saved) -> 
             found: format,
         });
     }
-    serde_json::from_str(&record).map_err(|source| Error::UnreadableRecord { table, source })
+    serde_json::from_str(&record).map_err(|error| Error::UnreadableRecord {
+        table,
+        line: error.line(),
+        column: error.column(),
+    })
 }
 
 fn saved(row: &Row<'_>) -> rusqlite::Result<Saved> {
@@ -548,13 +552,7 @@ pub(crate) fn settled_actions(db: &Connection) -> Result<Vec<EffectId>> {
     let mut query = db
         .prepare("SELECT effect FROM journal JOIN effects ON effects.id = effect WHERE open = 0")?;
     let ids = query.query_map([], |row| row.get::<_, String>(0))?;
-    ids.map(|id| {
-        id?.parse().map_err(|source| Error::UnreadableRecord {
-            table: "journal",
-            source: serde::de::Error::custom(source),
-        })
-    })
-    .collect()
+    ids.map(|id| Ok(id?.parse()?)).collect()
 }
 
 /// Remove settled entries along with the effects that showed it.
