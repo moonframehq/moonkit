@@ -5,8 +5,8 @@ use {
     super::{
         Changes, Checkpoint, Commit, CommitError, Committed, Content, Continuity, Conversation,
         ConversationId, Decision, Effect, EffectId, Entry, Generation, Head, JournalEntry, Kept,
-        MAX_JOURNAL_BYTES, MAX_JOURNAL_ENTRIES, OpenError, Receipt, ResetGeneration, Run, RunId,
-        Session, SessionScope, SessionStatus, Store, StoreReader, StoreWriter, Submission,
+        MAX_JOURNAL_BYTES, MAX_JOURNAL_ENTRIES, OpenError, Payload, Receipt, ResetGeneration, Run,
+        RunId, Session, SessionScope, SessionStatus, Store, StoreReader, StoreWriter, Submission,
         SubmissionId, Target, TaskId, VerifiedReader, View, decide,
     },
     moonkit_time::UnixMillis,
@@ -63,6 +63,7 @@ struct Records {
     kept: BTreeMap<(RunId, TaskId), Kept>,
     entries: BTreeMap<(ConversationId, Head), Entry>,
     effects: BTreeMap<EffectId, Effect>,
+    evidence: BTreeMap<EffectId, Payload>,
     contents: BTreeMap<Content, Arc<[u8]>>,
 }
 
@@ -266,6 +267,7 @@ fn size(changes: &Changes) -> u64 {
         kept,
         entries,
         effects,
+        evidence,
     } = changes;
     let mut bytes = json(session) + json(effects);
     bytes += conversation.as_ref().map_or(0, json);
@@ -274,6 +276,7 @@ fn size(changes: &Changes) -> u64 {
     bytes += run.as_ref().map_or(0, json);
     let checkpoint = checkpoint.as_ref();
     bytes += checkpoint.map_or(0, |c| json(&c.header) + c.state.bytes.len());
+    bytes += evidence.as_ref().map_or(0, |e| e.payload.bytes.len());
     let kept = kept.iter();
     bytes += kept
         .map(|k| json(&k.header) + k.payload.bytes.len())
@@ -301,6 +304,7 @@ impl Records {
             kept: BTreeMap::new(),
             entries: BTreeMap::new(),
             effects: BTreeMap::new(),
+            evidence: BTreeMap::new(),
             contents: BTreeMap::new(),
         }
     }
@@ -313,6 +317,13 @@ impl Records {
 
     fn load(&self, target: &Target) -> View {
         let mut missing = Vec::new();
+        let evidence = match target {
+            Target::Effect { effect, .. } => self.evidence.get(effect),
+            Target::Session
+            | Target::Conversation(_)
+            | Target::Submission { .. }
+            | Target::Run(_) => None,
+        };
         let (conversation, submission, run) = match target {
             Target::Session => (None, None, None),
             Target::Conversation(id) => (Some(id), None, None),
@@ -326,7 +337,7 @@ impl Records {
                 let run = run.as_ref().and_then(|id| self.runs.get(id));
                 (Some(conversation), Some(submission), run)
             },
-            Target::Run(id) => {
+            Target::Run(id) | Target::Effect { run: id, .. } => {
                 let run = self.runs.get(id);
                 (
                     run.map(|run| &run.conversation),
@@ -339,6 +350,7 @@ impl Records {
         let receipt = receipt.and_then(|(c, s)| self.receipts.get(&(c.clone(), s.clone())));
         View {
             missing,
+            evidence: evidence.cloned(),
             session: self.session,
             conversation: conversation
                 .and_then(|id| self.conversations.get(id))
@@ -366,6 +378,7 @@ impl Records {
             entries,
             // They still have to be reviewed.
             effects: _,
+            evidence: _,
             // The next open removes what nothing names any more.
             contents: _,
         } = self;
@@ -390,6 +403,7 @@ impl Records {
             kept,
             entries,
             effects,
+            evidence,
         } = changes;
         if let Some(id) = purge {
             self.purge(&id);
@@ -413,6 +427,11 @@ impl Records {
         let entries = entries.into_iter();
         self.entries
             .extend(entries.map(|e| ((e.header.conversation.clone(), e.header.head), e)));
+        self.evidence
+            .extend(evidence.map(|e| (e.effect, e.payload)));
+        for closed in effects.iter().filter(|e| !e.is_open()) {
+            self.evidence.remove(&closed.id);
+        }
         self.effects
             .extend(effects.into_iter().map(|e| (e.id.clone(), e)));
     }
@@ -449,6 +468,10 @@ impl StoreReader for MemoryReader {
         let saved = lock(&self.shared);
         let kept = saved.records.kept.values();
         Ok(kept.filter(|k| k.header.run == *run).cloned().collect())
+    }
+
+    fn evidence(&self, effect: &EffectId) -> Result<Option<Payload>, Infallible> {
+        Ok(lock(&self.shared).records.evidence.get(effect).cloned())
     }
 
     fn submission(
@@ -506,6 +529,10 @@ impl StoreReader for MemoryWriter {
 
     fn kept(&self, run: &RunId) -> Result<Vec<Kept>, Infallible> {
         self.reader.kept(run)
+    }
+
+    fn evidence(&self, effect: &EffectId) -> Result<Option<Payload>, Infallible> {
+        self.reader.evidence(effect)
     }
 
     fn submission(

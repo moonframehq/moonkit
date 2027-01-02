@@ -2,10 +2,10 @@
 
 use {
     crate::durable::{
-        Checkpoint, Commit, CommitError, Committed, Content, Conversation, ConversationId, Entry,
-        HandleError, Head, Kept, MemoryReader, MemoryStore, MemoryWriter, OpenError, RunId,
-        SessionScope, Sessions, Store, StoreReader, StoreWriter, Submission, SubmissionId, Target,
-        Transition, UnixMillis, View, WriteSession,
+        Checkpoint, Commit, CommitError, Committed, Content, Conversation, ConversationId,
+        EffectId, Entry, HandleError, Head, Kept, MemoryReader, MemoryStore, MemoryWriter,
+        OpenError, Payload, RunId, SessionScope, Sessions, Store, StoreReader, StoreWriter,
+        Submission, SubmissionId, Target, Transition, UnixMillis, View, WriteSession,
     },
     std::{
         io::{self, Read},
@@ -137,6 +137,10 @@ macro_rules! reader {
 
             fn kept(&self, run: &RunId) -> Result<Vec<Kept>, Disk> {
                 self.$inner.kept(run).map_err(|never| match never {})
+            }
+
+            fn evidence(&self, effect: &EffectId) -> Result<Option<Payload>, Disk> {
+                self.$inner.evidence(effect).map_err(|never| match never {})
             }
 
             fn submission(

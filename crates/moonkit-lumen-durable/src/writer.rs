@@ -12,9 +12,9 @@ use {
     moonkit_lumen::durable::{
         Changes, Checkpoint, Commit, CommitError, Committed, Content, Continuity, Conversation,
         ConversationId, Decision, Effect, EffectId, Entry, Head, JournalEntry, Kept,
-        MAX_JOURNAL_BYTES, MAX_JOURNAL_ENTRIES, OpenError, Replay, ResetGeneration, RunId, Session,
-        SessionScope, SessionStatus, StoreReader, StoreWriter, Submission, SubmissionId, Target,
-        UnixMillis, View, decide,
+        MAX_JOURNAL_BYTES, MAX_JOURNAL_ENTRIES, OpenError, Payload, Replay, ResetGeneration, RunId,
+        Session, SessionScope, SessionStatus, StoreReader, StoreWriter, Submission, SubmissionId,
+        Target, UnixMillis, View, decide,
     },
     moonkit_sqlite::{CheckpointMode, checkpoint, checkpoint_truncate_nowait},
     rusqlite::{Connection, Transaction, TransactionBehavior},
@@ -418,6 +418,10 @@ impl StoreReader for SqliteWriter {
 
     fn kept(&self, run: &RunId) -> Result<Vec<Kept>> {
         records::kept(&self.connection, run)
+    }
+
+    fn evidence(&self, effect: &EffectId) -> Result<Option<Payload>> {
+        records::evidence(&self.connection, effect)
     }
 
     fn submission(

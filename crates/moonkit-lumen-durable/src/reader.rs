@@ -8,9 +8,9 @@ use {
         reset::{Contents, Past, classify},
     },
     moonkit_lumen::durable::{
-        Checkpoint, Content, Continuity, Conversation, ConversationId, Entry, Head, Kept,
-        OpenError, RunId, SessionScope, StoreReader, Submission, SubmissionId, Target, UnixMillis,
-        View,
+        Checkpoint, Content, Continuity, Conversation, ConversationId, EffectId, Entry, Head, Kept,
+        OpenError, Payload, RunId, SessionScope, StoreReader, Submission, SubmissionId, Target,
+        UnixMillis, View,
     },
     rusqlite::Connection,
     std::{io::Read, path::Path},
@@ -112,6 +112,10 @@ impl StoreReader for SqliteReader {
 
     fn kept(&self, run: &RunId) -> Result<Vec<Kept>> {
         records::kept(&self.connection, run)
+    }
+
+    fn evidence(&self, effect: &EffectId) -> Result<Option<Payload>> {
+        records::evidence(&self.connection, effect)
     }
 
     fn submission(

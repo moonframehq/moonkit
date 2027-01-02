@@ -118,10 +118,13 @@ conversation.
 | `ConversationState::Live`, with `head` and `log` | conversation | With every addition. `log` is the name of the whole log, a `Transcript` |
 | `Checkpoint`, a `RunState::to_step` | run | With every step. Needs the entries up to its head |
 | `Kept`, a result or an old intent | run, task | When its call settles. Deleted in the commit that ends the batch |
+| `Effect` | effect | When its call is dispatched and when it settles. Every commit reads the open ones |
+| `EffectEvidence` | effect | Once. Deleted when its effect settles |
 | `Run` | run | With every step. Ids and states only |
 
 `Entry`, `Checkpoint` and `Kept` are a header and a payload. Save the header
-with serde, and the version and bytes of the payload as they are.
+with serde, and the version and bytes of the payload as they are. Evidence is
+only a payload.
 
 An `Addition` carries the new entries together with the log's new name, and
 commits with the step that counts on them. The next run continues from that

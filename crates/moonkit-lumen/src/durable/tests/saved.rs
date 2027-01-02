@@ -97,7 +97,7 @@ fn an_effect_reads_its_saved_form() {
     reads_and_writes::<Effect>(json!({
         "id": "effect", "conversation": "chat", "run": "run", "task": "task",
         "action": {"tool": "edit_file", "target": "a"},
-        "replay": "Never", "evidence": null,
+        "replay": "Never",
         "status": {"InFlight": {"writer": {"reset": 0, "writer": 1}}},
     }));
 }

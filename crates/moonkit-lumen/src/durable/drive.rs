@@ -23,8 +23,8 @@ use {
     },
     crate::durable::{
         Action, Addition, Admission, Admit, Attempt, AttemptFinding, AttemptOutcome, Commit,
-        ConversationId, ConversationState, Destination, Draining, Effect, EffectStatus, Ending,
-        Entry, Evidence, Failure, Finding, HandleError, Head, HoldReason, Kept, KeptKind, Outcome,
+        ConversationId, ConversationState, Destination, Draining, Effect, EffectId, Ending, Entry,
+        Evidence, Failure, Finding, HandleError, Head, HoldReason, Kept, KeptKind, Outcome,
         Payload, Phase, QueueId, ReceiptState, Rejection, Replay, Reply, Response, Resume, Run,
         RunId, SessionStatus, Stopped, StoreWriter, Submission, Target, TaskId, TaskState, Told,
         ToolResult, Transition, UnixMillis, View, Wait, WriteSession,
@@ -187,7 +187,8 @@ pub enum Review {
     /// [`Driver::ask_again`] or [`Driver::stop`].
     Attempt(Attempt),
     /// An action that may have run, of this run or another of the session.
-    /// Answered by [`Driver::resolve`].
+    /// Answered by [`Driver::resolve`]. [`WriteSession::evidence`] has the
+    /// call with its arguments, as a private [`ToolIntent`].
     Effect(Box<Effect>),
 }
 
@@ -419,7 +420,7 @@ impl<W: StoreWriter> Driver<W> {
     /// Everything that has to be answered before this run can go on.
     pub async fn review(&self, host: &dyn RunHost) -> Result<Vec<Review>, W::Error> {
         let (view, run) = self.load().await?;
-        self.reviews(host, &view, &run)
+        self.reviews(host, &view, &run).await
     }
 
     /// A person reviewed the session. Runs that were active before a reset
@@ -455,11 +456,8 @@ impl<W: StoreWriter> Driver<W> {
         let finding = match found {
             FoundOut::NotDone => Finding::NotDone,
             FoundOut::Done(outcome) => {
-                let result = match &effect.evidence {
-                    Some(evidence) => {
-                        let intent = saved::read_intent(evidence)?;
-                        saved::result(&intent.interrupted().resolved(outcome))?
-                    },
+                let result = match self.intent(&effect.id).await? {
+                    Some(intent) => saved::result(&intent.interrupted().resolved(outcome))?,
                     None => self.lost_result(effect, outcome).await?,
                 };
                 Finding::Done { result }
@@ -539,7 +537,18 @@ impl<W: StoreWriter> Driver<W> {
             .collect())
     }
 
-    fn reviews(&self, host: &dyn RunHost, view: &View, run: &Run) -> Result<Vec<Review>, W::Error> {
+    /// What was recorded before `effect` ran, unless a reset lost it.
+    async fn intent(&self, effect: &EffectId) -> Result<Option<ToolIntent<'static>>, W::Error> {
+        let evidence = self.core.session.evidence(effect.clone()).await?;
+        Ok(evidence.as_ref().map(saved::read_intent).transpose()?)
+    }
+
+    async fn reviews(
+        &self,
+        host: &dyn RunHost,
+        view: &View,
+        run: &Run,
+    ) -> Result<Vec<Review>, W::Error> {
         let writer = view.session.generation;
         let mut reviews = Vec::new();
         if let SessionStatus::Held { reason, since } = view.session.status {
@@ -557,7 +566,7 @@ impl<W: StoreWriter> Driver<W> {
             let blocks = effect.blocks(writer)
                 || effect.run == run.id
                     && effect.is_interrupted_read(writer)
-                    && !self.may_repeat(host, effect)?;
+                    && !self.may_repeat(host, effect).await?;
             if blocks {
                 reviews.push(Review::Effect(Box::new(effect.clone())));
             }
@@ -566,11 +575,11 @@ impl<W: StoreWriter> Driver<W> {
     }
 
     /// Whether today's policy lets an interrupted read run again.
-    fn may_repeat(&self, host: &dyn RunHost, effect: &Effect) -> Result<bool, W::Error> {
-        let Some(evidence) = &effect.evidence else {
+    async fn may_repeat(&self, host: &dyn RunHost, effect: &Effect) -> Result<bool, W::Error> {
+        let Some(intent) = self.intent(&effect.id).await? else {
             return Ok(false);
         };
-        let call = effective(&saved::read_intent(evidence)?);
+        let call = effective(&intent);
         Ok(host.policy(&call).replay == Replay::Allowed)
     }
 
@@ -582,7 +591,7 @@ impl<W: StoreWriter> Driver<W> {
             Phase::Cancelling { .. } => return self.cancel(host).await,
             Phase::Ready | Phase::Requesting(_) | Phase::Responded(_) | Phase::Parked { .. } => {},
         }
-        let mut reviews = self.reviews(host, &view, &run)?;
+        let mut reviews = self.reviews(host, &view, &run).await?;
         let (step, head) = self.checkpoint(&run.id).await?;
         if matches!(step, Step::End(_)) {
             // It dispatches nothing more, so no open action holds it up.
@@ -600,7 +609,7 @@ impl<W: StoreWriter> Driver<W> {
             Step::Start => None,
             Step::Runner(_) => Some(self.state(step, &run.conversation, head).await?),
         };
-        let state = self.reopen(state, &run, &view.effects).await?;
+        let state = self.reopen(state, &run).await?;
 
         let mut turn = host.turn();
         let recording = Recording::new(host, &self.core, &mut turn);
@@ -635,7 +644,6 @@ impl<W: StoreWriter> Driver<W> {
         &self,
         state: Option<RunState<'static>>,
         run: &Run,
-        effects: &[Effect],
     ) -> Result<Option<RunState<'static>>, W::Error> {
         let mut state = state;
         if let Phase::Responded(response) = &run.phase {
@@ -643,7 +651,7 @@ impl<W: StoreWriter> Driver<W> {
                 self.core.advance(None, None).await?;
             } else {
                 let state = state.as_mut().ok_or(Rejection::RecordsDisagree)?;
-                self.reopen_batch(state, run, response, effects).await?;
+                self.reopen_batch(state, run, response).await?;
             }
         }
         if let Some(state) = &mut state {
@@ -658,7 +666,6 @@ impl<W: StoreWriter> Driver<W> {
         state: &mut RunState<'static>,
         run: &Run,
         response: &Response,
-        effects: &[Effect],
     ) -> Result<(), W::Error> {
         let kept = self.kept(&run.id).await?;
         let mut calls = HashMap::new();
@@ -684,10 +691,8 @@ impl<W: StoreWriter> Driver<W> {
                     state.settle(settled).map_err(SavedError::from)?;
                 },
                 TaskState::Open { effect } => {
-                    let open = effects.iter().find(|open| open.id == *effect);
-                    let evidence = open.and_then(|open| open.evidence.as_ref());
-                    let evidence = evidence.ok_or(Rejection::RecordsDisagree)?;
-                    let intent = saved::read_intent(evidence)?;
+                    let intent = self.intent(effect).await?;
+                    let intent = intent.ok_or(Rejection::RecordsDisagree)?;
                     state.retry(&intent).map_err(SavedError::from)?;
                 },
             }
@@ -732,7 +737,7 @@ impl<W: StoreWriter> Driver<W> {
             return self.finish(host, End::Failed(Failure::Deadline)).await;
         }
         let (view, run) = self.load().await?;
-        let reviews = self.reviews(host, &view, &run)?;
+        let reviews = self.reviews(host, &view, &run).await?;
         if !reviews.is_empty() {
             return Ok(Driven::Review(reviews));
         }
@@ -759,7 +764,7 @@ impl<W: StoreWriter> Driver<W> {
             None => return Err(error),
         }
         let (view, run) = self.load().await?;
-        let reviews = self.reviews(host, &view, &run)?;
+        let reviews = self.reviews(host, &view, &run).await?;
         if reviews.is_empty() {
             return Err(error);
         }
@@ -805,14 +810,12 @@ impl<W: StoreWriter> Driver<W> {
             }
         }
         for effect in view.effects {
-            let (EffectStatus::InFlight { .. }, Some(evidence)) = (effect.status, &effect.evidence)
-            else {
-                continue;
-            };
             if effect.run != run.id || !effect.in_flight(writer) {
                 continue;
             }
-            let intent = saved::read_intent(evidence)?;
+            let Some(intent) = self.intent(&effect.id).await? else {
+                continue;
+            };
             self.core
                 .interrupted(effect.id, effect.replay, intent)
                 .await?;

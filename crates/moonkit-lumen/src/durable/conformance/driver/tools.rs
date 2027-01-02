@@ -195,7 +195,7 @@ pub(super) async fn a_lost_intent_still_gets_its_result<F: DriverFixture>(fixtur
             Review::Attempt(_) => return Err("the response was saved".into()),
             Review::Effect(effect) => {
                 let call = effect.action.target.clone().unwrap_or_default();
-                lost |= call == "c" && effect.evidence.is_none();
+                lost |= call == "c" && session.evidence(effect.id.clone()).await?.is_none();
                 let done = FoundOut::Done(outcome_of(&call));
                 driver.resolve(&effect, done, Evidence::Person).await?;
             },

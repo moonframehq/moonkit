@@ -3,8 +3,9 @@
 
 use {
     super::{
-        Checkpoint, Commit, Content, Conversation, ConversationId, Effect, Entry, Head, Kept,
-        Receipt, Rejection, Reply, Run, RunId, Session, SessionScope, Submission, SubmissionId,
+        Checkpoint, Commit, Content, Conversation, ConversationId, Effect, EffectEvidence,
+        EffectId, Entry, Head, Kept, Payload, Receipt, Rejection, Reply, Run, RunId, Session,
+        SessionScope, Submission, SubmissionId,
     },
     moonkit_time::UnixMillis,
     std::io::{Read, Write},
@@ -76,6 +77,10 @@ pub trait StoreReader: Send + 'static {
 
     /// What is kept about the calls of a run's batch, in any order.
     fn kept(&self, run: &RunId) -> Result<Vec<Kept>, Self::Error>;
+
+    /// The evidence of an [open](Effect::is_open) effect. `None` if there is
+    /// no such effect, or if a reset left only its journal entry.
+    fn evidence(&self, effect: &EffectId) -> Result<Option<Payload>, Self::Error>;
 
     /// A submission as it was frozen.
     fn submission(
@@ -164,6 +169,11 @@ pub enum Target {
     },
     /// A run with its own conversation and receipt.
     Run(RunId),
+    /// The same, and the evidence of one effect.
+    Effect {
+        run: RunId,
+        effect: EffectId,
+    },
 }
 
 /// Saved records from one consistent read. A record that does not exist, or
@@ -177,6 +187,8 @@ pub struct View {
     /// Every [open](Effect::is_open) effect of the session, whatever the
     /// target, in any order.
     pub effects: Vec<Effect>,
+    /// Of the target's effect, if that is open and no reset lost it.
+    pub evidence: Option<Payload>,
     /// Those of the target's contents that are not stored.
     pub missing: Vec<Content>,
 }
@@ -215,7 +227,10 @@ pub struct Changes {
     /// one of the conversation.
     pub entries: Vec<Entry>,
     /// Keyed by id. Settled ones may be removed once their journal entry is.
+    /// Delete the evidence of each that is no longer open.
     pub effects: Vec<Effect>,
+    /// Of one in `effects`, keyed by its id.
+    pub evidence: Option<EffectEvidence>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

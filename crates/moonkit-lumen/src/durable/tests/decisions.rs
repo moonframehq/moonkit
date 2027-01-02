@@ -47,6 +47,7 @@ fn view(phase: Phase, head: Head) -> View {
             phase,
         }),
         effects: Vec::new(),
+        evidence: None,
         missing: Vec::new(),
     }
 }

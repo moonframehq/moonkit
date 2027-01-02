@@ -63,6 +63,10 @@ pub struct Intent {
 }
 
 /// One dispatched attempt at a tool. It outlives its run while uncertain.
+///
+/// Every commit reads all open ones, so this holds only what the rules need.
+/// The [`Intent::evidence`] can be large and is kept apart. Read it with
+/// [`StoreReader::evidence`](super::StoreReader::evidence).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Effect {
@@ -72,8 +76,6 @@ pub struct Effect {
     pub task: TaskId,
     pub action: Action,
     pub replay: Replay,
-    /// Absent on one known only from the action journal.
-    pub evidence: Option<Payload>,
     pub status: EffectStatus,
 }
 
@@ -114,6 +116,13 @@ pub enum Evidence {
     Lookup,
     /// A person checked this effect.
     Person,
+}
+
+/// The [`Intent::evidence`] of one effect, for as long as that is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EffectEvidence {
+    pub effect: EffectId,
+    pub payload: Payload,
 }
 
 /// What a lookup or a person found out about one uncertain effect.
@@ -220,7 +229,6 @@ impl JournalEntry {
             task: self.task,
             action: self.action,
             replay: Replay::Never,
-            evidence: None,
             status: EffectStatus::Uncertain { since },
         }
     }

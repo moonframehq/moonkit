@@ -211,13 +211,16 @@ impl Transition {
             | Self::IntendTool { run, .. }
             | Self::RecordTool { run, .. }
             | Self::RefuseTool { run, .. }
-            | Self::ResolveEffect { run, .. }
             | Self::Advance { run, .. }
             | Self::Park { run, .. }
             | Self::Wake { run, .. }
             | Self::ConfirmRun { run }
             | Self::Stop { run }
             | Self::Finish { run, .. } => Target::Run(run.clone()),
+            Self::ResolveEffect { run, effect, .. } => Target::Effect {
+                run: run.clone(),
+                effect: effect.clone(),
+            },
             Self::Hold { .. } | Self::Release => Target::Session,
         }
     }

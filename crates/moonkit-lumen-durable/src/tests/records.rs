@@ -451,3 +451,30 @@ fn a_deleted_conversation_leaves_nothing_kept() {
     commit(&mut writer, Transition::DeleteConversation { conversation }).unwrap();
     assert!(writer.kept(&id("run")).unwrap().is_empty());
 }
+
+#[test]
+fn evidence_is_stored_as_it_is_while_its_effect_is_open() {
+    let sandbox = Sandbox::new();
+    let mut writer = sandbox.store.create(&scope("one")).unwrap();
+    let reset = generation(&writer).reset();
+    let evidence = Payload::new(u32::MAX, (0..=255).collect::<Vec<u8>>());
+    let mut intended = intend("run", "a", "e1", Replay::Never);
+    let Transition::IntendTool { intent, .. } = &mut intended else {
+        panic!("not an intent");
+    };
+    intent.evidence = evidence.clone();
+    keep(&mut writer, ATTACHED).unwrap();
+    for transition in [
+        create_chat(),
+        admit(reset, "run"),
+        begin("run", 0),
+        respond("run", 1, &["a"]),
+        intended,
+    ] {
+        commit(&mut writer, transition).unwrap();
+    }
+    assert_eq!(writer.evidence(&id("e1")).unwrap(), Some(evidence));
+    commit(&mut writer, record("run", "e1")).unwrap();
+    assert_eq!(writer.evidence(&id("e1")).unwrap(), None);
+    writer.close().unwrap();
+}

@@ -119,6 +119,7 @@ struct Saved {
     log: Vec<Entry>,
     checkpoint: Option<Checkpoint>,
     kept: Vec<Kept>,
+    evidence: Option<Payload>,
 }
 
 /// A fixture with the writer of one session, holding conversation `chat`.
@@ -241,7 +242,10 @@ impl<F: Fixture> Script<F> {
             log: self.log()?,
             ..Saved::default()
         };
-        if let Target::Run(run) = target {
+        if let Target::Effect { effect, .. } = target {
+            saved.evidence = self.writer()?.evidence(effect)?;
+        }
+        if let Target::Run(run) | Target::Effect { run, .. } = target {
             saved.checkpoint = self.writer()?.checkpoint(run)?;
             saved.kept = self.writer()?.kept(run)?;
             saved.kept.sort_by(|a, b| a.header.task.cmp(&b.header.task));

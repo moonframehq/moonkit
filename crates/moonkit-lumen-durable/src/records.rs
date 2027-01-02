@@ -7,8 +7,8 @@
 use {
     crate::{Error, Result, content},
     moonkit_lumen::durable::{
-        Changes, Checkpoint, Conversation, ConversationId, Effect, EffectId, Entry, Head,
-        JournalEntry, Kept, Payload, Receipt, Replay, Run, RunId, Session, SessionScope,
+        Changes, Checkpoint, Conversation, ConversationId, Effect, EffectEvidence, EffectId, Entry,
+        Head, JournalEntry, Kept, Payload, Receipt, Replay, Run, RunId, Session, SessionScope,
         Submission, SubmissionId, Target, View,
     },
     rusqlite::{Connection, OptionalExtension, Params, Row, Transaction, params},
@@ -98,6 +98,12 @@ pub(crate) const TABLES: &str = "
         open   INTEGER NOT NULL CHECK (open IN (0, 1)),
         format INTEGER NOT NULL,
         record TEXT NOT NULL
+    ) STRICT;
+    -- Apart from the effect, since every commit reads all that are open.
+    CREATE TABLE evidence (
+        effect          TEXT PRIMARY KEY REFERENCES effects (id) ON DELETE CASCADE,
+        payload_version INTEGER NOT NULL,
+        payload         BLOB NOT NULL
     ) STRICT;
     CREATE TABLE journal (
         effect TEXT PRIMARY KEY,
@@ -218,6 +224,7 @@ pub(crate) fn load(db: &Connection, target: &Target, contents: &Path) -> Result<
             "SELECT format, record FROM effects WHERE open = 1 ORDER BY id",
             [],
         )?,
+        evidence: None,
         missing: Vec::new(),
     };
     match target {
@@ -240,13 +247,16 @@ pub(crate) fn load(db: &Connection, target: &Target, contents: &Path) -> Result<
                 }
             }
         },
-        Target::Run(id) => {
+        Target::Run(id) | Target::Effect { run: id, .. } => {
             if let Some(found) = run(db, id)? {
                 view.conversation = conversation(db, &found.conversation)?;
                 view.receipt = receipt(db, &found.conversation, &found.submission)?;
                 view.run = Some(found);
             }
         },
+    }
+    if let Target::Effect { effect, .. } = target {
+        view.evidence = evidence(db, effect)?;
     }
     Ok(view)
 }
@@ -283,6 +293,20 @@ pub(crate) fn kept(db: &Connection, run: &RunId) -> Result<Vec<Kept>> {
             Ok(Kept { header, payload })
         })
         .collect()
+}
+
+/// Kept only while the effect is open.
+pub(crate) fn evidence(db: &Connection, effect: &EffectId) -> Result<Option<Payload>> {
+    let found = db
+        .prepare_cached("SELECT payload_version, payload FROM evidence WHERE effect = ?1")?
+        .query_row([effect.as_str()], |row| {
+            Ok(Payload {
+                version: row.get(0)?,
+                bytes: row.get(1)?,
+            })
+        })
+        .optional()?;
+    Ok(found)
 }
 
 pub(crate) fn submission(
@@ -343,6 +367,7 @@ pub(crate) fn write(tx: &Transaction<'_>, changes: &Changes) -> Result<()> {
         kept,
         entries,
         effects,
+        evidence,
     } = changes;
     if let Some(id) = purge {
         // Checkpoints and kept records go with their run, and named contents with their
@@ -407,7 +432,10 @@ pub(crate) fn write(tx: &Transaction<'_>, changes: &Changes) -> Result<()> {
     entries.iter().try_for_each(|entry| add_entry(tx, entry))?;
     effects
         .iter()
-        .try_for_each(|effect| write_effect(tx, effect))
+        .try_for_each(|effect| write_effect(tx, effect))?;
+    evidence
+        .iter()
+        .try_for_each(|evidence| add_evidence(tx, evidence))
 }
 
 pub(crate) fn write_session(tx: &Transaction<'_>, session: &Session) -> Result<()> {
@@ -503,6 +531,15 @@ fn write_submission(tx: &Transaction<'_>, submission: &Submission) -> Result<()>
     Ok(())
 }
 
+fn add_evidence(tx: &Transaction<'_>, evidence: &EffectEvidence) -> Result<()> {
+    let EffectEvidence { effect, payload } = evidence;
+    tx.prepare_cached(
+        "INSERT INTO evidence (effect, payload_version, payload) VALUES (?1, ?2, ?3)",
+    )?
+    .execute(params![effect.as_str(), payload.version, payload.bytes])?;
+    Ok(())
+}
+
 /// Write an effect, and its journal entry if it needs one. A closed effect is
 /// of no more use, except to show that its journal entry was settled.
 pub(crate) fn write_effect(tx: &Transaction<'_>, effect: &Effect) -> Result<()> {
@@ -522,6 +559,10 @@ pub(crate) fn write_effect(tx: &Transaction<'_>, effect: &Effect) -> Result<()> 
         FORMAT,
         encode("effects", effect)?
     ])?;
+    if !effect.is_open() {
+        tx.prepare_cached("DELETE FROM evidence WHERE effect = ?1")?
+            .execute([effect.id.as_str()])?;
+    }
     if effect.needs_journal() {
         tx.prepare_cached(
             "INSERT INTO journal (effect, format, record) VALUES (?1, ?2, ?3)

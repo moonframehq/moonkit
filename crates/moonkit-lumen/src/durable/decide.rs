@@ -313,6 +313,7 @@ fn changes(mut session: Session) -> Changes {
         kept: Vec::new(),
         entries: Vec::new(),
         effects: Vec::new(),
+        evidence: None,
     }
 }
 

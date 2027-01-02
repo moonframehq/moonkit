@@ -6,9 +6,9 @@
 
 use {
     super::{
-        Checkpoint, Commit, CommitError, Committed, Content, Conversation, ConversationId, Entry,
-        Generation, Head, Kept, OpenError, Rejection, RunId, SessionScope, Store, StoreReader,
-        StoreWriter, Submission, SubmissionId, Target, View,
+        Checkpoint, Commit, CommitError, Committed, Content, Conversation, ConversationId,
+        EffectId, Entry, Generation, Head, Kept, OpenError, Payload, Rejection, RunId,
+        SessionScope, Store, StoreReader, StoreWriter, Submission, SubmissionId, Target, View,
     },
     moonkit_time::UnixMillis,
     std::{
@@ -190,6 +190,10 @@ macro_rules! reads {
 
         pub async fn kept(&self, run: RunId) -> Result<Vec<Kept>, $side::Error> {
             self.0.read(move |side| side.kept(&run)).await
+        }
+
+        pub async fn evidence(&self, effect: EffectId) -> Result<Option<Payload>, $side::Error> {
+            self.0.read(move |side| side.evidence(&effect)).await
         }
 
         pub async fn submission(

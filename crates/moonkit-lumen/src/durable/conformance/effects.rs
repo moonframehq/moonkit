@@ -129,13 +129,13 @@ pub(super) fn an_action_not_done_keeps_its_intent<F: Fixture>(fixture: F) -> Out
     let mut script = Script::with_batch(fixture, "one", &["a"])?;
     script.commit(intend("one", "a", "e1", Replay::Never)?)?;
     script.restart()?;
-    let open = script.effects()?;
-    let intent = open.first().and_then(|effect| effect.evidence.clone());
+    let intent = script.writer()?.evidence(&id("e1")?)?;
     let intent = intent.ok_or("no intent")?;
     assert!(script.kept("one")?.is_empty());
 
     script.commit(resolve("one", "e1", Finding::NotDone)?)?;
     script.restart()?;
+    assert_eq!(script.writer()?.evidence(&id("e1")?)?, None);
     let kept = (String::from("a"), KeptKind::Intent, intent);
     assert_eq!(script.kept("one")?, [kept]);
     // The outcome of the next dispatch takes its place.

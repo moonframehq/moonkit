@@ -3,9 +3,9 @@
 use {
     super::{Active, Result, changes, write},
     crate::durable::{
-        Addition, Changes, Decision, Draining, Effect, EffectId, EffectState, EffectStatus,
-        Evidence, Finding, Found, Intent, Kept, Phase, Rejection, Replay, Reply, Response, Resume,
-        Run, RunId, Task, TaskId, TaskState, ToolOutcome, ToolResult, View,
+        Addition, Changes, Decision, Draining, Effect, EffectEvidence, EffectId, EffectState,
+        EffectStatus, Evidence, Finding, Found, Intent, Kept, Phase, Rejection, Replay, Reply,
+        Response, Resume, Run, RunId, Task, TaskId, TaskState, ToolOutcome, ToolResult, View,
     },
     moonkit_time::UnixMillis,
 };
@@ -106,6 +106,10 @@ pub(super) fn intend(
     task.state = TaskState::Open {
         effect: intent.effect.clone(),
     };
+    let evidence = EffectEvidence {
+        effect: intent.effect.clone(),
+        payload: intent.evidence,
+    };
     let effect = Effect {
         id: intent.effect,
         conversation: active.run.conversation.clone(),
@@ -113,11 +117,11 @@ pub(super) fn intend(
         task: id.clone(),
         action: intent.action,
         replay: intent.replay,
-        evidence: Some(intent.evidence),
         status: EffectStatus::InFlight { writer },
     };
     Ok(write(Reply::Done, Changes {
         effects: replaced.into_iter().chain([effect]).collect(),
+        evidence: Some(evidence),
         ..active.save()
     }))
 }
@@ -225,8 +229,7 @@ pub(super) fn resolve(
             (Found::Done, TaskState::Ran, Some(kept))
         },
         Finding::NotDone => {
-            let intent = effect.evidence.clone();
-            let kept = intent.map(|intent| Kept::intent(run, task, intent));
+            let kept = view.evidence.map(|intent| Kept::intent(run, task, intent));
             (Found::NotDone, TaskState::Pending, kept)
         },
     };

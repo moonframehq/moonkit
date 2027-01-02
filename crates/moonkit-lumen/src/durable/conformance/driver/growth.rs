@@ -7,9 +7,10 @@ use {
         outside::{NOW, Place, Reply, driver, prompt, results},
     },
     crate::durable::{
+        EffectState, Payload, Replay, Transition,
         conformance::{
             Failure,
-            script::{body, id},
+            script::{Script, body, id, intend, record, success},
         },
         submit,
         tests::Memory,
@@ -118,4 +119,27 @@ async fn a_late_prompt_writes_no_more_than_an_early_one() {
     let (early, late) = (written[1], written[39]);
     eprintln!("bytes per prompt with a result of {RESULT}: {early}, later {late}");
     assert!(late <= early + early / 20, "{early} became {late}");
+}
+
+/// Every commit reads the open actions, so neither may grow with arguments.
+#[test]
+fn arguments_are_written_once() {
+    const ARGUMENTS: usize = 100_000;
+    let mut script = Script::with_batch(Memory::default(), "one", &["a"]).unwrap();
+    let mut transition = intend("one", "a", "e1", Replay::Never).unwrap();
+    let Transition::IntendTool { intent, .. } = &mut transition else {
+        unreachable!("it is an intent");
+    };
+    intent.evidence = Payload::new(1, "x".repeat(ARGUMENTS));
+    let written = |script: &Script<Memory>| script.fixture.0.bytes_written(&script.scope).unwrap();
+    let before = written(&script);
+    script.commit(transition).unwrap();
+    let intended = written(&script);
+    script
+        .commit(record("one", "e1", success(EffectState::Completed)).unwrap())
+        .unwrap();
+    let settled = written(&script);
+    let (intended, settled) = (intended - before, settled - intended);
+    assert!(intended < ARGUMENTS as u64 + 5_000, "{intended}");
+    assert!(settled < 5_000, "{settled}");
 }
