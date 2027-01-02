@@ -102,6 +102,7 @@ pub fn proofs<F: DriverFixture>() -> Vec<Proof<F>> {
         a_stop_needs_no_time,
         a_stop_outlives_its_worker,
         a_summary_is_a_request_of_its_own,
+        a_summary_lost_in_a_crash_is_made_again,
         an_empty_answer_ends_the_run,
         an_unknown_account_is_nobody_seen_before,
         another_provider_sees_no_private_history,
@@ -629,6 +630,13 @@ async fn retries_and_fallbacks_are_recorded_first<F: DriverFixture>(fixture: F) 
     Ok(())
 }
 
+fn summarized(turn: &mut moonkit_harness::Turn) {
+    turn.compaction.mode = CompactionMode::LlmReplace;
+    turn.messages = (0..40)
+        .map(|n| ChatMessage::user(format!("message {n}")))
+        .collect();
+}
+
 async fn a_summary_is_a_request_of_its_own<F: DriverFixture>(fixture: F) -> Outcome {
     let (place, session) = Place::new(&fixture, "session", |before, _| match before {
         0 => Reply::Fail(Error::ContextLengthExceeded),
@@ -637,12 +645,7 @@ async fn a_summary_is_a_request_of_its_own<F: DriverFixture>(fixture: F) -> Outc
     })
     .await?;
     let mut host = place.host("one")?;
-    host.change_turn = |turn| {
-        turn.compaction.mode = CompactionMode::LlmReplace;
-        turn.messages = (0..40)
-            .map(|n| ChatMessage::user(format!("message {n}")))
-            .collect();
-    };
+    host.change_turn = summarized;
     let answer = finished(&driver::<F>(&session, "one")?.drive(&host).await?)?;
     place.outside.assert_recorded_first();
     assert_eq!(place.outside.sent().len(), 3);
@@ -650,6 +653,48 @@ async fn a_summary_is_a_request_of_its_own<F: DriverFixture>(fixture: F) -> Outc
     assert_eq!(answer.usage, twice);
     assert_eq!(saved_run(&session, "one").await?.usage, twice);
     Ok(())
+}
+
+/// Nothing is uncertain then, so nobody is asked, and both are paid for.
+async fn a_summary_lost_in_a_crash_is_made_again<F: DriverFixture>(fixture: F) -> Outcome {
+    for attempt in 0..100 {
+        let name = format!("session-{attempt}");
+        let (place, session) = Place::new(&fixture, &name, |before, _| match before {
+            0 | 2 => Reply::Fail(Error::ContextLengthExceeded),
+            1 | 3 => Reply::Text("a summary"),
+            _ => Reply::Text("done"),
+        })
+        .await?;
+        let mut host = place.host("one")?;
+        host.change_turn = summarized;
+        // A request and its refusal, the summary, its response and the step
+        // after.
+        let (clock, cut) = cut_after(5);
+        let worker = Driver::new(session.clone(), id("one")?, clock);
+        tokio::select! {
+            biased;
+            driven = worker.drive(&host) => return Err(format!("{driven:?}").into()),
+            () = cut.notified() => {},
+        }
+        drop(worker);
+        session.abandon().await;
+
+        let session = place.open().await?;
+        if saved_run(&session, "one").await?.attempts > 2 {
+            // The store was so quick that the next request began at once.
+            continue;
+        }
+        assert_eq!(place.outside.sent().len(), 2);
+        let answer = finished(&driver::<F>(&session, "one")?.drive(&host).await?)?;
+        place.outside.assert_recorded_first();
+        assert_eq!(place.outside.sent().len(), 5);
+        let twice = USAGE.saturating_add(&USAGE);
+        assert_eq!(answer.usage, twice);
+        let run = saved_run(&session, "one").await?;
+        assert_eq!(run.usage, twice.saturating_add(&USAGE));
+        return Ok(());
+    }
+    Err("the next request always began at once".into())
 }
 
 /// Kills the worker around each of its commits in turn. A person who knows

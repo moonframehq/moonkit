@@ -276,6 +276,7 @@ proofs! {
     a_stop_needs_no_time,
     a_stop_outlives_its_worker,
     a_summary_is_a_request_of_its_own,
+    a_summary_lost_in_a_crash_is_made_again,
     an_empty_answer_ends_the_run,
     an_unknown_account_is_nobody_seen_before,
     another_provider_sees_no_private_history,

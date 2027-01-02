@@ -101,7 +101,10 @@ removes what the application itself hid in prompts.
 
 An attempt covers one call to a provider. If its client can retry or route by
 itself, those requests share the attempt. A summary for compaction is an
-attempt of its own. Requests of a child agent belong to the tool call that
+attempt of its own, but its text is never saved: only the provider it was made
+for may see it. If the worker dies before the run is done with it, the next one
+makes it again without asking. That costs a request and changes nothing else.
+`Run::usage` counts both. Requests of a child agent belong to the tool call that
 started it. The memory pass before compaction is off in a driven run.
 
 ### What is saved

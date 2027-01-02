@@ -37,7 +37,11 @@ pub struct FinalAnswer {
     pub provider: ProviderIdentity,
     pub iterations: usize,
     pub tool_calls_made: usize,
-    /// Everything the run used, children included.
+    /// What led to this answer, children included. A summary that a crash lost
+    /// and that was made again counts once here. [`Run::usage`] has both, but
+    /// not the children.
+    ///
+    /// [`Run::usage`]: crate::durable::Run::usage
     pub usage: Usage,
     /// What the last request used.
     pub request_usage: Usage,
