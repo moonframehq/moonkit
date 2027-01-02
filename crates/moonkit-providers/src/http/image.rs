@@ -174,10 +174,8 @@ impl Endpoint {
             remaining = remaining
                 .checked_sub(chunk.len())
                 .ok_or_else(|| Error::Protocol("image response too large".into()))?;
-            for &byte in &chunk {
-                let Some(data) = records.push(byte)? else {
-                    continue;
-                };
+            let mut rest = chunk.as_ref();
+            while let Some((_, data)) = records.next(&mut rest)? {
                 if data.trim().is_empty() {
                     continue;
                 }

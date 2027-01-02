@@ -27,6 +27,17 @@ fn prompt(text: &str) -> (Vec<ChatMessage>, Vec<Value>) {
 }
 
 #[test]
+fn long_plain_text_fits_without_serializing_the_whole_history() {
+    let text = "x".repeat(4096);
+    let messages = [ChatMessage::user(&text), ChatMessage::assistant(&text)];
+    // Enough for two text messages and their envelopes, far below the
+    // worst case if every byte had needed a six-byte JSON escape.
+    assert!(bound::fits(&messages, &[], 2 * (4096 + 128) / 4));
+    let exact = estimate_prompt_tokens(&messages, &[]);
+    assert!(!bound::fits(&messages, &[], exact - 1));
+}
+
+#[test]
 fn fast_path_never_underestimates_escaped_messages_or_nested_arguments() {
     let controls: String = (0..=31).map(char::from).collect();
     for text in ["", &controls, &"\0".repeat(512), &"\\\"🌙\r\n".repeat(101)] {

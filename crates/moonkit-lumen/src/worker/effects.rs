@@ -78,6 +78,11 @@ impl Durability {
         self.failed.load(std::sync::atomic::Ordering::Acquire)
     }
 
+    pub(super) fn fail(&self) {
+        self.failed
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     fn flush(&self, path: &Path) -> std::io::Result<()> {
         #[cfg(test)]
         if self.fail_sync {
@@ -95,10 +100,7 @@ impl Durability {
     }
 
     pub(super) fn sync(&self, path: &Path) -> std::io::Result<()> {
-        self.flush(path).inspect_err(|_| {
-            self.failed
-                .store(true, std::sync::atomic::Ordering::Release)
-        })
+        self.flush(path).inspect_err(|_| self.fail())
     }
 }
 

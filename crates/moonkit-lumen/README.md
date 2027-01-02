@@ -231,4 +231,23 @@ showing:
 parked run refuses `Wake` until it is confirmed, so keep the signal, or check
 what it waits for again afterwards.
 
+## Session recovery
+
+A worker can resume existing v1 JSON snapshots. It saves the first answer
+as a snapshot. For ordinary follow-ups it appends only the new messages and
+a pair of checkpoint IDs to the same private file, then syncs the file before
+reporting success. The session lock covers the write even if the client exits.
+The separate `.turn` journal remains display-only.
+
+Each appended JSON record starts with a record separator (0x1e) and ends
+with a newline. Resume checks the chain of checkpoint IDs and discards only
+an incomplete final record. The next save after 128 appends replaces the
+file with an atomic snapshot. Tool checkpoints, changed history, provider
+changes and large records also use snapshots. The file still has a 64 MiB
+limit.
+
+Deploy a compatible worker everywhere a profile can be resumed. Older
+workers reject files with appended records. Keep the whole file together
+during backup or migration, including the suffix after the first JSON value.
+
 The implementation was extracted from Sheprd under the [Apache License 2.0](SHEPRD-LICENSE).

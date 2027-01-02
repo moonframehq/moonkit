@@ -50,8 +50,8 @@ fn chat_stream<'a>(
         let mut tokens = UsageSnapshot::default();
         let mut visible = false;
         while let Some(chunk) = response.chunk().await.map_err(|_| Error::DeliveryUnknown)? {
-            for &byte in &chunk {
-                let Some(data) = records.push(byte).map_err(transport::after_acceptance)? else { continue };
+            let mut rest = chunk.as_ref();
+            while let Some((_, data)) = records.next(&mut rest).map_err(transport::after_acceptance)? {
                 if data.trim().is_empty() { continue; }
                 if data.trim() == "[DONE]" {
                     if !visible { Err(Error::DeliveryUnknown)?; }

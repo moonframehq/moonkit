@@ -8,13 +8,14 @@ async fn only_plain_followups_overlap_the_directory_sync() -> anyhow::Result<()>
         "cwd": "/work", "version": 1, "history": []
     }))?;
     let answer = vec![ChatMessage::user("hello"), ChatMessage::assistant("hi")];
-    let start = |state: &mut State| {
-        Continuation(Mutex::new(Some(Pending {
+    let start = |state: &mut State| Continuation {
+        pending: Mutex::new(Some(Pending {
             images: HistoryImages::Included,
             path: path.clone(),
             durability: Default::default(),
             state: state.header(),
-        })))
+        })),
+        ..Default::default()
     };
     for (warm, interrupted) in [(false, false), (true, false), (true, true)] {
         previous.history = (if warm {
@@ -102,12 +103,15 @@ async fn failed_directory_sync_keeps_the_new_tool_checkpoint_and_stops_the_worke
     let state: State =
         serde_json::from_value(serde_json::json!({"cwd":"/work","version":1,"history":[]}))?;
     let durability = Arc::new(super::super::effects::Durability::failing());
-    let turn = Continuation(Mutex::new(Some(Pending {
-        images: HistoryImages::Included,
-        path: path.clone(),
-        state,
-        durability: durability.clone(),
-    })));
+    let turn = Continuation {
+        pending: Mutex::new(Some(Pending {
+            images: HistoryImages::Included,
+            path: path.clone(),
+            state,
+            durability: durability.clone(),
+        })),
+        ..Default::default()
+    };
     assert!(
         turn.checkpoint(&[ChatMessage::user("after tool")])
             .await
@@ -117,7 +121,7 @@ async fn failed_directory_sync_keeps_the_new_tool_checkpoint_and_stops_the_worke
     let disk: State = serde_json::from_slice(&std::fs::read(path)?)?;
     assert!(disk.interrupted);
     let guard = turn
-        .0
+        .pending
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert_eq!(
@@ -157,12 +161,15 @@ async fn text_only_requests_keep_earlier_images_in_every_saved_checkpoint() -> a
     strip_notes(&mut expected);
     let mut previous: State =
         serde_json::from_value(serde_json::json!({"cwd":"/work","version":1,"history":[]}))?;
-    let turn = Continuation(Mutex::new(Some(Pending {
-        path: path.clone(),
-        state: previous.header(),
-        durability: Default::default(),
-        images,
-    })));
+    let turn = Continuation {
+        pending: Mutex::new(Some(Pending {
+            path: path.clone(),
+            state: previous.header(),
+            durability: Default::default(),
+            images,
+        })),
+        ..Default::default()
+    };
     request.push(ChatMessage::user("new question"));
     for step in [Step::Tools, Step::Answer(&mut previous)] {
         request.push(ChatMessage::assistant("response"));

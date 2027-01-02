@@ -1,3 +1,5 @@
+mod input;
+
 use {
     super::{Protocol, Provider, anthropic, sse, transport},
     crate::openai_compat as compat,
@@ -29,6 +31,8 @@ struct CopilotInput {
 }
 
 struct Inference {
+    shared_tools: Option<Arc<Vec<Value>>>,
+    history: Vec<ChatMessage>,
     copilot: Option<Box<CopilotInput>>,
     protocol: Protocol,
     path: &'static str,
@@ -46,7 +50,11 @@ impl Inference {
             .endpoint
             .request(Method::POST, self.path)?
             .header("accept", accept)
-            .json(&self.body))
+            .json(&input::Body {
+                fields: &self.body,
+                tools: self.shared_tools.as_deref().map(Vec::as_slice),
+                history: &self.history,
+            }))
     }
 
     async fn send(self, provider: &Provider) -> Result<(Protocol, reqwest::Response)> {
@@ -56,6 +64,11 @@ impl Inference {
             return Ok((self.protocol, pacing.send(|| self.request(provider)).await?));
         }
         let request = self.request(provider)?;
+        // reqwest has encoded the body. Release the source data before
+        // waiting for the first byte of a potentially long response.
+        drop(self.history);
+        drop(self.shared_tools);
+        drop(self.body);
         let Some(input) = self.copilot else {
             return Ok((self.protocol, transport::inference(request).await?));
         };
@@ -130,6 +143,8 @@ impl Provider {
         }
         let protocol = self.protocol(!tools.is_empty());
         let mut copilot_messages = None;
+        let mut history = Vec::new();
+        let mut shared_tools = None;
         let (path, mut body) = match protocol {
             Protocol::ChatCompletions => {
                 let mut chat = self.serialize_messages_for_request(&messages);
@@ -149,10 +164,21 @@ impl Provider {
                 }
                 ("chat/completions", body)
             },
-            Protocol::Responses => (
-                "responses",
-                self.prepare_responses_sse_body(messages, &tools, options)?,
-            ),
+            Protocol::Responses => {
+                // The WebSocket path edits and replays the complete JSON tree.
+                let messages = match self.channel {
+                    super::Channel::Sse => {
+                        let (instructions, input) = input::separate_instructions(messages);
+                        history = input;
+                        instructions
+                    },
+                    #[cfg(feature = "websocket")]
+                    super::Channel::Socket(_) => messages,
+                };
+                let request = self.prepare_responses_sse_body(messages, &tools, options);
+                shared_tools = request.tools;
+                ("responses", request.fields)
+            },
             Protocol::Anthropic => {
                 if self.reasoning_effort.is_some()
                     && matches!(
@@ -213,6 +239,8 @@ impl Provider {
             }
         }
         Ok(Inference {
+            shared_tools,
+            history,
             copilot: copilot_messages.map(|messages| {
                 Box::new(CopilotInput {
                     messages,
