@@ -424,9 +424,9 @@ impl Dispatcher<'_, '_> {
             Some(_) | None => None,
         };
         // Nothing runs for a child that was refused.
-        if let Some(saver) = self.control.saver
-            && !matches!(child, Some((_, Err(_))))
-        {
+        let refused = matches!(child, Some((_, Err(_))));
+        let saver = self.control.saver.filter(|_| !refused);
+        if let Some(saver) = saver {
             let intent = ToolIntent {
                 version: RunState::VERSION,
                 call: Cow::Borrowed(original),
@@ -438,9 +438,16 @@ impl Dispatcher<'_, '_> {
                 self.control.halt();
                 return Err(error);
             }
-            check_stop(self.control.stop)?;
         }
-        self.start(call)?;
+        let stopped = check_stop(self.control.stop).and_then(|()| self.start(call));
+        if let Err(stopped) = stopped {
+            running.certain = true;
+            if saver.is_some() {
+                // Without an outcome the call would seem to have run.
+                self.record(original, &Reply::not_dispatched()).await?;
+            }
+            return Err(stopped);
+        }
         let ToolReport {
             mut outcome,
             certainty,

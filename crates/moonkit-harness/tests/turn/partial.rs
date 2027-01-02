@@ -72,6 +72,9 @@ struct Site {
     /// Refuse to record this step.
     broken: Option<&'static str>,
     accepts: Option<&'static str>,
+    /// The step at which the turn is cancelled.
+    stop: Mutex<Option<(&'static str, oneshot::Sender<()>)>>,
+    cancelled: Mutex<Option<oneshot::Receiver<()>>>,
     delegation: Option<Delegation>,
 }
 
@@ -79,6 +82,9 @@ impl Site {
     fn note(&self, step: &str, id: &str) -> Result<()> {
         let step = format!("{step} {id}");
         let broken = self.broken == Some(step.as_str());
+        if let Some((_, stop)) = self.stop.lock().unwrap().take_if(|(at, _)| *at == step) {
+            stop.send(()).unwrap();
+        }
         self.trace.lock().unwrap().push(step);
         if broken {
             return Err(Error::Blocked("disk full".into()));
@@ -93,6 +99,12 @@ impl Site {
             .filter_map(|line| line.strip_prefix(step)?.strip_prefix(' '))
             .map(str::to_owned)
             .collect()
+    }
+
+    fn stop_at(&self, step: &'static str) {
+        let (stop, cancelled) = oneshot::channel();
+        *self.stop.lock().unwrap() = Some((step, stop));
+        *self.cancelled.lock().unwrap() = Some(cancelled);
     }
 
     fn hold(&self, id: &'static str) -> oneshot::Sender<()> {
@@ -131,6 +143,9 @@ impl RunRecorder for Site {
 #[async_trait]
 impl Host for Site {
     fn event(&self, event: RunnerEvent) {
+        if let RunnerEvent::ToolCallStart { id, .. } = &event {
+            self.note("start", id).unwrap();
+        }
         if let RunnerEvent::ToolCallEnd { id, .. } = &event {
             self.note("end", id).unwrap();
         }
@@ -149,6 +164,14 @@ impl Host for Site {
     async fn sleep(&self, delay: Duration) {
         if delay != Duration::from_secs(7) {
             std::future::pending().await
+        }
+    }
+
+    async fn cancelled(&self) {
+        let cancelled = self.cancelled.lock().unwrap().take();
+        match cancelled {
+            Some(cancelled) => cancelled.await.unwrap(),
+            None => std::future::pending().await,
         }
     }
 
@@ -553,6 +576,27 @@ async fn a_recorder_error_prevents_dispatch_and_drains_what_runs() {
         let recorded: Vec<_> = site.disk.lock().unwrap().certainties();
         let recorded: Vec<_> = recorded.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(recorded, settled);
+    }
+}
+
+/// Otherwise the intent alone would say that it may have run.
+#[tokio::test]
+async fn a_call_stopped_before_it_starts_is_recorded_as_not_run() {
+    for step in ["intend second", "start second"] {
+        let script = Script::new("a", [three("first", "second")]);
+        let site = Site::default();
+        site.stop_at(step);
+        let mut input = turn(&script);
+        input.limits.max_parallel_tools = 1;
+        let error = run(input, &site).await.unwrap_err();
+        assert!(matches!(error, Error::Cancelled), "{step}");
+        assert_eq!(site.steps("intend"), ["first", "second"]);
+        assert_eq!(site.steps("execute"), ["first"]);
+        let recorded = site.disk.lock().unwrap().certainties();
+        assert_eq!(recorded, [
+            ("first".into(), Certainty::Completed),
+            ("second".into(), Certainty::NotDispatched)
+        ]);
     }
 }
 

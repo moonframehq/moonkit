@@ -78,6 +78,18 @@ impl<'a> ToolIntent<'a> {
         encode(self)
     }
 
+    /// The call certainly never started. Everything else may have run, so this
+    /// needs proof: [crate::RunRecorder::tool_intended] had not returned.
+    #[must_use]
+    pub fn not_dispatched(self) -> SettledTool<'a> {
+        SettledTool {
+            version: self.version,
+            call: self.call,
+            reply: Cow::Owned(Reply::not_dispatched()),
+            spent: self.spent,
+        }
+    }
+
     /// The process stopped before this call settled. Find out how it ended
     /// and add that with [SettledTool::resolved].
     #[must_use]
@@ -209,6 +221,11 @@ impl Reply {
             image: None,
             certainty: Certainty::NotDispatched,
         }
+    }
+
+    /// For a call that was about to run when its turn ended.
+    pub fn not_dispatched() -> Self {
+        Self::rejected("Tool did not run because the turn ended".into())
     }
 
     pub async fn report(&self, host: &dyn Host, call: &ToolCall) {
