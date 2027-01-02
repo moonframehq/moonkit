@@ -1988,6 +1988,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "moonkit-lumen-durable"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "libc",
+ "moonkit-harness",
+ "moonkit-llm",
+ "moonkit-lumen",
+ "moonkit-sqlite",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "moonkit-machine"
 version = "0.1.0"
 dependencies = [

@@ -55,8 +55,10 @@ mlua                  = { features = ["luau"], version = "0.12.2" }
 moonkit-harness       = { path = "crates/moonkit-harness" }
 moonkit-llm           = { path = "crates/moonkit-llm" }
 moonkit-local         = { path = "crates/moonkit-local" }
+moonkit-lumen         = { path = "crates/moonkit-lumen" }
 moonkit-provider-setup = { path = "crates/moonkit-provider-setup" }
 moonkit-providers     = { path = "crates/moonkit-providers" }
+moonkit-sqlite        = { path = "crates/moonkit-sqlite" }
 moonkit-time          = { path = "crates/moonkit-time" }
 rand                  = "0.10"
 regex                 = "1"

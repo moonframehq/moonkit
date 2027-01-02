@@ -40,6 +40,9 @@ for crate in "$@"; do
     moonkit-lumen)
       check "$crate" "$runtime_and_storage|hyper|ureq|llama-cpp-2|llama-cpp-sys-2|sysinfo"
       check "$crate" "llama-cpp-2|llama-cpp-sys-2|sysinfo" --features worker
+      # Apps link different SQLite versions, which cannot share one program.
+      # moonkit-lumen-durable depends on this crate, never the reverse.
+      banned+='|rusqlite|libsqlite3-sys|moonkit-lumen-durable'
       ;;
     moonkit-local)
       check "$crate" "$runtime_and_storage|hyper|ureq|llama-cpp-2|llama-cpp-sys-2|sysinfo"
