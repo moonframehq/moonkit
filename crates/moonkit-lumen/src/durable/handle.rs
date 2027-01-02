@@ -12,9 +12,10 @@ use {
     },
     moonkit_time::UnixMillis,
     std::{
+        collections::BTreeSet,
         fmt,
         io::{self, Read, Write},
-        sync::Arc,
+        sync::{Arc, MutexGuard, PoisonError},
     },
     tokio::{
         runtime::Handle,
@@ -244,7 +245,30 @@ impl<R: StoreReader> ReadSession<R> {
 }
 
 /// The one writer of a session, holding its lock until closed or dropped.
-pub struct WriteSession<W: StoreWriter>(Slot<W>, Generation);
+pub struct WriteSession<W: StoreWriter>(Slot<W>, Generation, Driving);
+
+/// The runs that are being driven. It belongs to the session, so that it
+/// holds for every driver of it.
+#[derive(Default)]
+struct Driving(std::sync::Mutex<BTreeSet<RunId>>);
+
+impl Driving {
+    fn runs(&self) -> MutexGuard<'_, BTreeSet<RunId>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The right to drive one run, until dropped.
+pub(super) struct Claim<'a> {
+    driving: &'a Driving,
+    run: RunId,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.driving.runs().remove(&self.run);
+    }
+}
 
 impl<W: StoreWriter> WriteSession<W> {
     reads!(W);
@@ -253,7 +277,15 @@ impl<W: StoreWriter> WriteSession<W> {
         let writer = opened.map_err(HandleError::Open)?;
         let view = writer.load(&Target::Session);
         let generation = view.map_err(HandleError::Storage)?.session.generation;
-        Ok(Self(Slot::new(writer), generation))
+        Ok(Self(Slot::new(writer), generation, Driving::default()))
+    }
+
+    /// `None` while another claim to this run is held.
+    pub(super) fn claim(&self, run: &RunId) -> Option<Claim<'_>> {
+        self.2.runs().insert(run.clone()).then(|| Claim {
+            driving: &self.2,
+            run: run.clone(),
+        })
     }
 
     /// What this writer puts in its commits and approval challenges.

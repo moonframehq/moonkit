@@ -262,6 +262,7 @@ proofs! {
     a_resumed_batch_stays_with_its_account,
     a_run_out_of_time_keeps_what_ran,
     a_run_stopped_after_its_first_response_stays_in_history,
+    a_second_driver_leaves_the_first_alone,
     a_stop_during_a_request_ends_the_run,
     a_stop_during_a_tool_lets_it_end,
     a_stop_needs_no_provider,

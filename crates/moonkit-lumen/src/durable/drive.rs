@@ -36,7 +36,6 @@ use {
     },
     moonkit_llm::{ChatMessage, LlmProvider, ToolCall},
     std::{collections::HashMap, sync::Arc, time::Duration},
-    tokio::sync::Mutex,
 };
 
 /// Tells the time of each commit.
@@ -58,7 +57,7 @@ pub enum DriveError<E> {
     /// if it says so, and drive the run again, or stop it.
     #[error(transparent)]
     Runner(moonkit_harness::Error),
-    /// Another call is driving this run.
+    /// Another call is driving this run, perhaps through another [`Driver`].
     #[error("The run is already being driven")]
     Driving,
 }
@@ -370,18 +369,16 @@ fn last_batch(phase: &Phase) -> Option<&Response> {
     }
 }
 
-/// Takes one admitted run to its end.
+/// Takes one admitted run to its end. However many a session has for one run,
+/// only one of them drives it at a time.
 pub struct Driver<W: StoreWriter> {
     core: Arc<Core<W>>,
-    /// Held while the run is driven.
-    driving: Mutex<()>,
 }
 
 impl<W: StoreWriter> Driver<W> {
     pub fn new(session: Arc<WriteSession<W>>, run: RunId, clock: Clock) -> Self {
         Self {
             core: Arc::new(Core::new(session, run, clock)),
-            driving: Mutex::new(()),
         }
     }
 
@@ -392,7 +389,8 @@ impl<W: StoreWriter> Driver<W> {
     /// that never ran, and interrupted ones that the policy of then and of
     /// now both let repeat, are run.
     pub async fn drive(&self, host: &dyn RunHost) -> Result<Driven, W::Error> {
-        let _alone = self.driving.try_lock().map_err(|_| DriveError::Driving)?;
+        let claim = self.core.session.claim(&self.core.run);
+        let _alone = claim.ok_or(DriveError::Driving)?;
         self.core.reset();
         // Left by a call to this that was dropped.
         self.end_dropped_work(None).await?;
@@ -404,7 +402,8 @@ impl<W: StoreWriter> Driver<W> {
 
     /// Stops the run. Nothing new starts once this returns. What was running
     /// drains in the current call to [`Self::drive`], or in the next one,
-    /// which also finishes the run.
+    /// which also finishes the run. Call it on the driver that drives the run:
+    /// another one cannot drop the request in flight.
     pub async fn stop(&self) -> Result<Stopped, W::Error> {
         let run = self.core.run.clone();
         let reply = self.core.commit(Transition::Stop { run }).await?;

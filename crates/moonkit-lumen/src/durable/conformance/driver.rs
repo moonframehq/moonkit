@@ -33,9 +33,9 @@ use {
         script::{USAGE, body, id},
     },
     crate::durable::{
-        Admission, Answer, Destination, Driven, Driver, Evidence, Failure as RunFailure,
-        FinalAnswer, FoundOut, Guidance, HoldReason, Outcome as RunOutcome, Review, Sessions,
-        Target, submit,
+        Admission, Answer, Destination, DriveError, Driven, Driver, Evidence,
+        Failure as RunFailure, FinalAnswer, FoundOut, Guidance, HoldReason, Outcome as RunOutcome,
+        Review, Sessions, Target, submit,
     },
     futures_util::FutureExt,
     moonkit_llm::{ChatMessage, CompactionMode, Error},
@@ -91,6 +91,7 @@ pub fn proofs<F: DriverFixture>() -> Vec<Proof<F>> {
         a_resumed_batch_stays_with_its_account,
         a_run_out_of_time_keeps_what_ran,
         a_run_stopped_after_its_first_response_stays_in_history,
+        a_second_driver_leaves_the_first_alone,
         a_stop_during_a_request_ends_the_run,
         a_stop_during_a_tool_lets_it_end,
         a_stop_needs_no_provider,
@@ -275,6 +276,39 @@ fn hangs_once(before: usize, _: &[ChatMessage]) -> Reply {
         0 => Reply::Hang,
         _ => Reply::Text("done"),
     }
+}
+
+/// Two drivers of one session share its generation, so only the session can
+/// tell that the work in flight is not a dropped one's.
+async fn a_second_driver_leaves_the_first_alone<F: DriverFixture>(fixture: F) -> Outcome {
+    let (place, session) = Place::new(&fixture, "session", with_edit).await?;
+    let host = place.host("one")?;
+    place.outside.hang_in(&["a"]);
+    let (first, second) = (driver::<F>(&session, "one")?, driver::<F>(&session, "one")?);
+    let (driven, refused) = tokio::join!(first.drive(&host), async {
+        place.outside.reached.notified().await;
+        let refused = second.drive(&host).await;
+        place.outside.hang_in(&[]);
+        refused
+    });
+    assert!(matches!(refused, Err(DriveError::Driving)), "{refused:?}");
+    finished(&driven?)?;
+    assert_eq!(place.outside.begun(), place.outside.ended());
+
+    // Dropping the first lets the second continue.
+    let (place, session) = Place::new(&fixture, "dropped", hangs_once).await?;
+    let host = place.host("one")?;
+    let first = driver::<F>(&session, "one")?;
+    tokio::select! {
+        biased;
+        driven = first.drive(&host) => return Err(format!("{driven:?}").into()),
+        () = place.outside.reached.notified() => {},
+    }
+    let second = driver::<F>(&session, "one")?;
+    let [Review::Attempt(_)] = one(reviews(second.drive(&host).await?)?)? else {
+        return Err("the request must wait".into());
+    };
+    Ok(())
 }
 
 async fn a_lost_request_waits_for_an_answer<F: DriverFixture>(fixture: F) -> Outcome {
