@@ -311,7 +311,8 @@ fn private(metadata: &fs::Metadata) -> bool {
     metadata.uid() == rustix::process::geteuid().as_raw() && metadata.mode() & 0o077 == 0
 }
 
-/// Windows keeps a user's profile private by inheritance.
+/// Not checked: Windows keeps a user's profile private by inheritance. The
+/// crate's documentation tells apps to keep sessions there.
 #[cfg(not(unix))]
 fn private(_: &fs::Metadata) -> bool {
     true

@@ -28,9 +28,14 @@
 //! lie `session.db` and SQLite's `-wal` and `-shm`, a `.lock` that the one
 //! writer holds, a `.marker`, and `.content` with attachments named by their
 //! SHA-256. They stay when the session closes, since a viewer creates none of
-//! them. All are private: symlinks, hard links, other users' files and files
-//! others can read are refused. Use a local file system, since SQLite's log
-//! needs shared memory and working locks.
+//! them. Use a local file system, since SQLite's log needs shared memory and
+//! working locks.
+//!
+//! On Unix all are private: symlinks, hard links, other users' files and files
+//! others can read are refused. **On Windows neither owners, permissions nor
+//! hard links are checked.** New files inherit the permissions of their
+//! directory, so keep the root inside the user's profile, never in a directory
+//! that other users can write to or read.
 //!
 //! Never open the database file by other means in a program that has a handle
 //! to it. On Unix, closing any descriptor to a file drops the process's locks

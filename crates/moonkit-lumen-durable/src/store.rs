@@ -15,6 +15,7 @@ pub struct SqliteStore {
 impl SqliteStore {
     /// Creates nothing yet. `root` is created private when missing, and
     /// refused when others can access it. It must be on a local file system.
+    /// Windows does not check access, so there keep it in the user's profile.
     ///
     /// Pass [`BootId::current`]'s value, or `None` if it cannot be read, which
     /// holds every session that was not closed in order.

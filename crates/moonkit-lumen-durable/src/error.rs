@@ -17,6 +17,7 @@ pub enum Error {
     #[error("{} does not name a database file", path.display())]
     InvalidPath { path: PathBuf },
     /// A symlink, a hard link, another user's file or one others can access.
+    /// Outside Unix only symlinks are noticed.
     #[error("{} is not a private file or directory owned by this user", path.display())]
     NotPrivate { path: PathBuf },
     /// Another writer holds the session.
