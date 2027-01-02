@@ -49,8 +49,8 @@ pub use {
     },
     effect::{
         Action, Effect, EffectEvidence, EffectState, EffectStatus, Evidence, Finding, Found,
-        Intent, JournalEntry, MAX_JOURNAL_BYTES, MAX_JOURNAL_ENTRIES, Replay, ToolOutcome,
-        ToolResult,
+        Intent, JournalEntry, MAX_ACTION_BYTES, MAX_JOURNAL_BYTES, MAX_JOURNAL_ENTRIES, Replay,
+        ToolOutcome, ToolResult,
     },
     handle::{HandleError, ReadSession, Sessions, WriteSession},
     id::{

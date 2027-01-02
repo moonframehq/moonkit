@@ -86,10 +86,7 @@ pub(super) fn accepted(tasks: &[&str]) -> Result<Responded, Failure> {
 pub(super) fn intent(effect: &str, replay: Replay) -> Result<Intent, Failure> {
     Ok(Intent {
         effect: id(effect)?,
-        action: Action {
-            tool: "edit_file".into(),
-            target: Some(format!("{effect}.rs")),
-        },
+        action: Action::new("edit_file", Some(format!("{effect}.rs"))),
         replay,
         evidence: bytes("before and after"),
     })

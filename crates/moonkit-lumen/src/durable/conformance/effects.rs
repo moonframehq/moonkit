@@ -3,13 +3,13 @@ use {
         Fixture, Outcome,
         script::{
             Script, USAGE, accepted, addition, advance, begin, bytes, done, failed, failure, id,
-            intend, record, responded, success,
+            intend, intent, record, responded, success,
         },
     },
     crate::durable::{
-        AttemptFinding, AttemptOutcome, CommitError, EffectState, EffectStatus, Evidence, Finding,
-        KeptKind, MAX_JOURNAL_ENTRIES, Phase, Rejection, Replay, StoreReader, StoreWriter,
-        TaskState, Transition,
+        Action, AttemptFinding, AttemptOutcome, CommitError, EffectState, EffectStatus, Evidence,
+        Finding, KeptKind, MAX_ACTION_BYTES, MAX_JOURNAL_BYTES, MAX_JOURNAL_ENTRIES, Phase,
+        Rejection, Replay, StoreReader, StoreWriter, Target, TaskState, Transition,
     },
 };
 
@@ -286,6 +286,33 @@ pub(super) fn a_full_journal_refuses_and_writes_nothing<F: Fixture>(fixture: F) 
     )?)?;
     script.commit(record("one", "e-t0", success(EffectState::Completed))?)?;
     script.commit(over)?;
+    Ok(())
+}
+
+/// As many as the runner runs at once by default, each told at any length.
+pub(super) fn long_actions_fit_the_journal<F: Fixture>(fixture: F) -> Outcome {
+    let tasks = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let mut script = Script::with_batch(fixture, "one", &tasks)?;
+    let long = "é".repeat(MAX_JOURNAL_BYTES);
+    for task in tasks {
+        let mut intent = intent(&format!("e-{task}"), Replay::Never)?;
+        intent.action = Action::new(long.clone(), Some(format!("/{long}")));
+        script.commit(Transition::IntendTool {
+            run: id("one")?,
+            task: id(task)?,
+            intent,
+        })?;
+    }
+    script.restart()?;
+    let open = script.writer()?.load(&Target::Session)?.effects;
+    assert_eq!(open.len(), tasks.len());
+    for effect in open {
+        let (tool, target) = (effect.action.tool(), effect.action.target());
+        let target = target.ok_or("no target")?;
+        assert!(tool.len() + target.len() <= MAX_ACTION_BYTES);
+        assert!(tool.starts_with('é') && tool.ends_with('…'), "{tool}");
+        assert!(target.starts_with("/é") && target.ends_with('…'));
+    }
     Ok(())
 }
 

@@ -178,10 +178,7 @@ impl Driver {
             task,
             intent: Intent {
                 effect: format!("e{number}").parse()?,
-                action: Action {
-                    tool: "edit_file".into(),
-                    target: Some("crates/example/src/lib.rs".into()),
-                },
+                action: Action::new("edit_file", Some("crates/example/src/lib.rs".into())),
                 replay,
                 evidence: payload(200),
             },

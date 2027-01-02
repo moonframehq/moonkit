@@ -34,12 +34,63 @@ pub struct ToolOutcome {
 
 /// What the person reviewing is told ran. Shown and journaled, so never put
 /// file contents, arguments or credentials in it.
+///
+/// Cut short to [`MAX_ACTION_BYTES`], so a long one cannot fill the journal.
+/// The [`Intent::evidence`] has the whole call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "UncheckedAction")]
 pub struct Action {
-    pub tool: String,
+    tool: String,
+    target: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UncheckedAction {
+    tool: String,
+    target: Option<String>,
+}
+
+impl From<UncheckedAction> for Action {
+    fn from(action: UncheckedAction) -> Self {
+        Self::new(action.tool, action.target)
+    }
+}
+
+impl Action {
+    /// `target` is the file, server or address acted on, when there is one.
+    #[must_use]
+    pub fn new(tool: impl Into<String>, target: Option<String>) -> Self {
+        let tool = shortened(tool.into(), MAX_TOOL_BYTES);
+        let target = target.map(|target| shortened(target, MAX_ACTION_BYTES - tool.len()));
+        Self { tool, target }
+    }
+
+    #[must_use]
+    pub fn tool(&self) -> &str {
+        &self.tool
+    }
+
     /// The file, server or address acted on, when there is one.
-    pub target: Option<String>,
+    #[must_use]
+    pub fn target(&self) -> Option<&str> {
+        self.target.as_deref()
+    }
+
+    fn bytes(&self) -> usize {
+        self.tool.len() + self.target.as_ref().map_or(0, String::len)
+    }
+}
+
+/// At most `max` bytes of `text`, and a sign if that is not all of it.
+fn shortened(mut text: String, max: usize) -> String {
+    const CUT: char = '…';
+    if text.len() <= max {
+        return text;
+    }
+    text.truncate(text.floor_char_boundary(max - CUT.len_utf8()));
+    text.push(CUT);
+    text
 }
 
 /// Whether policy lets an interrupted call run again without asking. Decide
@@ -188,6 +239,13 @@ pub const MAX_JOURNAL_ENTRIES: usize = 64;
 /// The most bytes their tools and targets take together.
 pub const MAX_JOURNAL_BYTES: usize = 16 * 1024;
 
+/// The most bytes the tool and target of one [`Action`] take together. The
+/// journal holds as many of these as the runner runs at once by default.
+pub const MAX_ACTION_BYTES: usize = MAX_JOURNAL_BYTES / 8;
+
+/// The part of [`MAX_ACTION_BYTES`] that the tool may take.
+const MAX_TOOL_BYTES: usize = 256;
+
 /// What the synced action journal keeps of an effect. After a hard reset it
 /// may be all that is left of the run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,7 +274,7 @@ impl JournalEntry {
     /// What it counts toward [`MAX_JOURNAL_BYTES`].
     #[must_use]
     pub fn bytes(&self) -> usize {
-        self.action.tool.len() + self.action.target.as_ref().map_or(0, String::len)
+        self.action.bytes()
     }
 
     /// The effect to put back when the reset lost its record.

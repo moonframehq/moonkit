@@ -209,6 +209,7 @@ cases! {
     entries_come_in_pages,
     every_step_forward_needs_the_choice,
     late_results_after_stop_only_reconcile,
+    long_actions_fit_the_journal,
     resolving_one_of_two_effects_still_blocks,
     results_go_in_the_commit_that_ends_their_batch,
     scopes_do_not_share_anything,

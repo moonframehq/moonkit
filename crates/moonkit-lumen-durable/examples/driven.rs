@@ -190,10 +190,7 @@ impl RunHost for Application {
 
     fn policy(&self, call: &ToolCall) -> ToolPolicy {
         ToolPolicy {
-            action: Action {
-                tool: call.name.clone(),
-                target: None,
-            },
+            action: Action::new(call.name.clone(), None),
             replay: match self.plan.tool {
                 "read" => Replay::Allowed,
                 _ => Replay::Never,

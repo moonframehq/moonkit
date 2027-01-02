@@ -202,7 +202,7 @@ async fn child_process() {
 }
 
 fn target(effect: &Effect) -> String {
-    effect.action.target.clone().unwrap()
+    effect.action.target().unwrap().to_owned()
 }
 
 fn text(outcome: &Outcome) -> String {

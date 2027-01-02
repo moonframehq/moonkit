@@ -226,10 +226,7 @@ pub(super) fn intend(run: &str, task: &str, effect: &str, replay: Replay) -> Tra
         task: id(task),
         intent: Intent {
             effect: id(effect),
-            action: Action {
-                tool: "edit_file".into(),
-                target: Some(format!("{effect}.rs")),
-            },
+            action: Action::new("edit_file", Some(format!("{effect}.rs"))),
             replay,
             evidence: bytes("before and after"),
         },

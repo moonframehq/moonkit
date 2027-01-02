@@ -85,6 +85,7 @@ pub fn cases<F: Fixture>() -> Vec<Case<F>> {
         effects::an_action_not_done_keeps_its_intent,
         effects::an_interrupted_edit_waits_for_review,
         effects::an_interrupted_read_runs_again_if_both_policies_allow,
+        effects::long_actions_fit_the_journal,
         effects::resolving_one_of_two_effects_still_blocks,
         log::a_batch_never_ends_untold,
         log::a_deleted_conversation_takes_its_log,

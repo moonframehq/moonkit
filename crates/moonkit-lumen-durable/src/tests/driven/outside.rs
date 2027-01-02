@@ -234,10 +234,7 @@ impl RunHost for Application {
 
     fn policy(&self, call: &ToolCall) -> ToolPolicy {
         ToolPolicy {
-            action: Action {
-                tool: call.name.clone(),
-                target: Some(call.id.clone()),
-            },
+            action: Action::new(call.name.clone(), Some(call.id.clone())),
             replay: match call.name.as_str() {
                 "read" => Replay::Allowed,
                 _ => Replay::Never,

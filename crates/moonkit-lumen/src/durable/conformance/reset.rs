@@ -118,7 +118,7 @@ pub(super) fn a_lost_run_still_names_its_edit<F: Fixture>(fixture: F) -> Outcome
         return Err(format!("expected only the edit: {effects:?}").into());
     };
     assert_eq!(effect.id, id("e1")?);
-    assert_eq!(effect.action.target.as_deref(), Some("e1.rs"));
+    assert_eq!(effect.action.target(), Some("e1.rs"));
     assert!(is_uncertain(effect.status));
     let unknown = Rejection::ReceiptUnknown;
     assert_eq!(script.refused(admission(&lost, "one")?)?, unknown);

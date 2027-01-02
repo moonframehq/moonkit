@@ -234,7 +234,7 @@ impl<F: DriverFixture> Place<F> {
         loop {
             let view = self.sessions.view(self.scope.clone(), NOW).await?;
             let open = view.load(Target::Session).await?.effects;
-            let mut targets = open.iter().map(|effect| effect.action.target.as_deref());
+            let mut targets = open.iter().map(|effect| effect.action.target());
             if !targets.any(|target| target == Some(call)) {
                 return Ok(());
             }
@@ -433,7 +433,9 @@ impl<S: Store> Endpoint<S> {
                 to: self.name.into(),
                 messages: messages.to_vec(),
                 saved,
-                open: open.filter_map(|effect| effect.action.target).collect(),
+                open: open
+                    .filter_map(|effect| effect.action.target().map(str::to_owned))
+                    .collect(),
                 tools: names.flatten().map(str::to_owned).collect(),
             });
             sent.len() - 1
@@ -548,7 +550,7 @@ impl<S: Store> Site<S> {
         };
         view.effects
             .iter()
-            .any(|effect| effect.action.target.as_ref() == Some(&call.id))
+            .any(|effect| effect.action.target() == Some(&call.id))
     }
 }
 
@@ -658,10 +660,7 @@ impl<S: Store> RunHost for Site<S> {
             Replay::Never
         };
         ToolPolicy {
-            action: Action {
-                tool: call.name.clone(),
-                target: Some(call.id.clone()),
-            },
+            action: Action::new(call.name.clone(), Some(call.id.clone())),
             replay,
         }
     }

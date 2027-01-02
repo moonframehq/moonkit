@@ -57,7 +57,7 @@ pub(super) async fn a_child_is_one_uncertain_action<F: DriverFixture>(fixture: F
             let [Review::Effect(effect)] = one(reviews(driver.drive(&host).await?)?)? else {
                 return Err("the child must wait".into());
             };
-            assert_eq!(effect.action.tool, "spawn_agent");
+            assert_eq!(effect.action.tool(), "spawn_agent");
             action = Some(effect);
         }
         assert_eq!(place.outside.sent().len(), 3);
@@ -194,9 +194,9 @@ pub(super) async fn a_lost_intent_still_gets_its_result<F: DriverFixture>(fixtur
             Review::Unconfirmed => driver.confirm_run().await?,
             Review::Attempt(_) => return Err("the response was saved".into()),
             Review::Effect(effect) => {
-                let call = effect.action.target.clone().unwrap_or_default();
+                let call = effect.action.target().unwrap_or_default();
                 lost |= call == "c" && session.evidence(effect.id.clone()).await?.is_none();
-                let done = FoundOut::Done(outcome_of(&call));
+                let done = FoundOut::Done(outcome_of(call));
                 driver.resolve(&effect, done, Evidence::Person).await?;
             },
         }

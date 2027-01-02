@@ -210,7 +210,7 @@ async fn a_batch_continues_at_the_interrupted_call<F: DriverFixture>(fixture: F)
                 let [Review::Effect(edit)] = one(reviews(driven)?)? else {
                     return Err("the edit must wait".into());
                 };
-                assert_eq!(edit.action.target.as_deref(), Some("c"));
+                assert_eq!(edit.action.target(), Some("c"));
                 // Asking again changes nothing.
                 assert_eq!(reviews(driver.drive(&host).await?)?.len(), 1);
                 assert_eq!(place.outside.begun(), ["a", "b", "c"]);
@@ -643,9 +643,9 @@ async fn every_lost_commit_can_be_recovered<F: DriverFixture>(fixture: F) -> Out
                         driver.ask_again(attempt.number).await?;
                     },
                     Review::Effect(effect) => {
-                        let call = effect.action.target.clone().unwrap_or_default();
-                        let found = match place.outside.ended().contains(&call) {
-                            true => FoundOut::Done(outcome_of(&call)),
+                        let call = effect.action.target().unwrap_or_default();
+                        let found = match place.outside.ended().iter().any(|ended| ended == call) {
+                            true => FoundOut::Done(outcome_of(call)),
                             false => FoundOut::NotDone,
                         };
                         driver.resolve(&effect, found, Evidence::Person).await?;
