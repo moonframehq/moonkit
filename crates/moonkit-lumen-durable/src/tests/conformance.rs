@@ -247,6 +247,7 @@ macro_rules! proofs {
 proofs! {
     // keep-sorted start
     a_batch_continues_at_the_interrupted_call,
+    a_call_cancelled_before_it_starts_did_not_run,
     a_cancelled_request_ends_the_run,
     a_cancelled_tool_stays_uncertain,
     a_child_is_one_uncertain_action,

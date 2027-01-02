@@ -5,13 +5,14 @@ use {
     super::{
         DID_NOT_RUN, DriverFixture, MAY_HAVE_RUN, finished, hangs_once, next_run, one,
         outside::{
-            Model, Place, Reply, TOOL_TIMEOUT, chat, commit, driver, outcome_of, results, saved_run,
+            Model, NOW, Place, Reply, TOOL_TIMEOUT, chat, commit, driver, outcome_of, results,
+            saved_run,
         },
         reviews, told, with_edit,
     },
     crate::durable::{
         AttemptOutcome, Driven, Driver, Evidence, Failure as RunFailure, FoundOut, Head,
-        HoldReason, Outcome as RunOutcome, Payload, Replay, Review, RunId, Transition,
+        HoldReason, Outcome as RunOutcome, Payload, Replay, Review, RunId, Target, Transition,
         conformance::{
             Failure, Outcome,
             script::{USAGE, accepted, begin, id, intent},
@@ -19,6 +20,10 @@ use {
     },
     moonkit_harness::Delivery,
     moonkit_llm::ChatMessage,
+    std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 const DEADLINE: Driven = Driven::Finished(RunOutcome::Failed(RunFailure::Deadline));
@@ -51,6 +56,31 @@ pub(super) async fn a_cancelled_tool_stays_uncertain<F: DriverFixture>(fixture: 
     });
     assert_eq!(driven?, CANCELLED);
     left_uncertain(&place, &session).await
+}
+
+/// The turn ends while the first intent is being saved, so nothing ran and
+/// nothing holds up the next run.
+pub(super) async fn a_call_cancelled_before_it_starts_did_not_run<F: DriverFixture>(
+    fixture: F,
+) -> Outcome {
+    let (place, session) = Place::new(&fixture, "session", with_edit).await?;
+    let host = place.host("one")?;
+    let (commits, outside) = (AtomicUsize::new(0), place.outside.clone());
+    // The driver asks for the time right before each commit: of the request,
+    // its response and the intent.
+    let clock = Arc::new(move || {
+        if commits.fetch_add(1, Ordering::Relaxed) + 1 == 3 {
+            outside.cancel.notify_one();
+        }
+        NOW
+    });
+    let driver = Driver::new(session.clone(), id("one")?, clock);
+    assert_eq!(driver.drive(&host).await?, CANCELLED);
+    assert!(place.outside.begun().is_empty());
+    assert!(session.load(Target::Session).await?.effects.is_empty());
+    ensure_told(&chat(&session).await?)?;
+    finished(&next_run(&place, &session).await?)?;
+    Ok(())
 }
 
 /// The first edit was dropped: history says so, and it holds up the next run.

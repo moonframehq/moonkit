@@ -856,9 +856,7 @@ impl<W: StoreWriter> Driver<W> {
             let Some(intent) = self.intent(&effect.id).await? else {
                 continue;
             };
-            self.core
-                .interrupted(effect.id, effect.replay, intent)
-                .await?;
+            self.core.dropped(effect, intent).await?;
         }
         Ok(())
     }

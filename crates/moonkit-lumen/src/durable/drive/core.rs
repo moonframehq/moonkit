@@ -3,9 +3,9 @@
 use {
     super::{Clock, DriveError, Result, saved},
     crate::durable::{
-        Addition, AttemptOutcome, Budget, Commit, Destination, EffectId, EffectState, Head, Intent,
-        Payload, QueueId, Rejection, Replay, Reply, Responded, Response, RunId, StoreWriter,
-        TaskId, ToolOutcome, Transition, WriteSession,
+        Addition, AttemptOutcome, Budget, Commit, Destination, Effect, EffectId, EffectState, Head,
+        Intent, Payload, QueueId, Rejection, Replay, Reply, Responded, Response, RunId,
+        StoreWriter, TaskId, ToolOutcome, Transition, WriteSession,
     },
     moonkit_harness::{Certainty, RunState, SettledTool, ToolIntent, Transcript},
     moonkit_llm::{CompletionResponse, Usage},
@@ -371,6 +371,12 @@ impl<W: StoreWriter> Core<W> {
             .await?;
             return Ok(());
         };
+        if settled.certainty() == Certainty::NotDispatched
+            && let Some(call) = self.live().calls.get_mut(id)
+        {
+            // This can be dropped before the store has it.
+            call.effect = None;
+        }
         let committed = self.record_tool(effect, replay, settled).await;
         self.ran();
         committed
@@ -410,14 +416,24 @@ impl<W: StoreWriter> Core<W> {
         Ok(())
     }
 
-    /// Records a call that was dropped while it ran.
-    pub async fn interrupted(
+    /// Whether a call of this execution was dropped before its intent was
+    /// known to be saved. Only then does the runner let it start.
+    fn never_began(&self, effect: &Effect) -> bool {
+        let live = self.live();
+        let call = live.calls.values().find(|call| call.task == effect.task);
+        call.is_some_and(|call| call.effect.is_none())
+    }
+
+    /// Records a call that was dropped while it ran, or right before.
+    pub async fn dropped(
         &self,
-        effect: EffectId,
-        replay: Replay,
+        effect: Effect,
         intent: ToolIntent<'static>,
     ) -> Result<(), W::Error> {
-        self.record_tool(effect, replay, &intent.interrupted())
-            .await
+        let settled = match self.never_began(&effect) {
+            true => intent.not_dispatched(),
+            false => intent.interrupted(),
+        };
+        self.record_tool(effect.id, effect.replay, &settled).await
     }
 }
