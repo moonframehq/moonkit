@@ -47,7 +47,8 @@
 //!
 //! Only a commit that records an action in the journal syncs, once, before it
 //! returns. Attachments are synced when the session closes, and verified each
-//! time they are read.
+//! time they are read. The directories of a new session are synced before
+//! its first record.
 //!
 //! Opening a session removes attachments that no submission names, unless the
 //! session is held: the records that name them may be what is missing.

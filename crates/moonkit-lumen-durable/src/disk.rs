@@ -15,6 +15,7 @@ pub(crate) enum Step {
     MarkerDirectory,
     MarkerRename,
     MarkerWrite,
+    ParentDirectory,
     // keep-sorted end
 }
 

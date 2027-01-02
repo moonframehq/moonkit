@@ -117,9 +117,9 @@ impl SqliteWriter {
         path: &Path,
         scope: &SessionScope,
         boot: Option<&BootId>,
-        disk: Disk,
+        mut disk: Disk,
     ) -> Result<Self, OpenError<Error>> {
-        let files = Files::prepare(path)?;
+        let files = Files::prepare(path, &mut disk)?;
         let previous = match Previous::read(&files, scope) {
             Ok(previous) => previous,
             // Whoever has it open creates the marker before any record.

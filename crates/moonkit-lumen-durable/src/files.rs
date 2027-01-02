@@ -1,6 +1,9 @@
 //! A session's files, and the checks that they are private.
 use {
-    crate::{Error, Result},
+    crate::{
+        Error, Result,
+        disk::{Disk, Step},
+    },
     std::{
         ffi::OsString,
         fs::{self, File, OpenOptions, TryLockError},
@@ -26,16 +29,20 @@ pub(crate) struct Files {
 }
 
 impl Files {
-    /// Create the session's directory, and the one it is in, when missing.
-    pub(crate) fn prepare(path: &Path) -> Result<Self> {
+    /// Create the session's directory, and those it is in, when missing.
+    ///
+    /// Their names are on the disk once this returns. Otherwise a power cut
+    /// could take the whole session away, its marker included, and nothing
+    /// would tell that it ever was.
+    pub(crate) fn prepare(path: &Path, disk: &mut Disk) -> Result<Self> {
         let directory = parent(path)?;
         let root = parent(directory)?;
-        if let Some(above) = root.parent() {
-            fs::create_dir_all(above).map_err(at(above))?;
-        }
-        for path in [root, directory] {
-            ensure_directory(path)?;
-        }
+        create_above(root, disk)?;
+        ensure_directory(root)?;
+        disk.run(Step::ParentDirectory, || sync_above(root))?;
+        ensure_directory(directory)?;
+        // Ours, so unlike those above it can always be synced.
+        disk.run(Step::ParentDirectory, || sync_directory(root))?;
         Self::existing(path)?.ok_or_else(|| Error::NotSetUp {
             path: directory.into(),
         })
@@ -113,6 +120,54 @@ pub(crate) fn sync_file(path: &Path) -> Result<()> {
         .open(path)
         .and_then(|file| file.sync_all())
         .map_err(at(path))
+}
+
+/// Create what is missing above `root`, from the top. Each name is synced
+/// before the next is made, so a crash leaves at most the last one unsynced.
+fn create_above(root: &Path, disk: &mut Disk) -> Result<()> {
+    let mut missing = Vec::new();
+    let above = root.ancestors().skip(1);
+    for path in above.take_while(|path| !path.as_os_str().is_empty()) {
+        if path.try_exists().map_err(at(path))? {
+            if !missing.is_empty() {
+                disk.run(Step::ParentDirectory, || sync_above(path))?;
+            }
+            break;
+        }
+        missing.push(path);
+    }
+    for path in missing.into_iter().rev() {
+        match fs::create_dir(path) {
+            Ok(()) => {},
+            // Another process was faster, or the path goes through `..`.
+            Err(_) if path.is_dir() => {},
+            Err(error) => return Err(at(path)(error)),
+        }
+        disk.run(Step::ParentDirectory, || sync_above(path))?;
+    }
+    Ok(())
+}
+
+/// Sync the name of a directory that may have been there before. Above it can
+/// lie directories that we may not read, or that cannot be synced, such as an
+/// automounter's. Whoever made those has to keep them.
+fn sync_above(path: &Path) -> Result<()> {
+    let Ok(above) = parent(path) else {
+        return Ok(());
+    };
+    match sync_directory(above) {
+        Err(Error::Io { source, .. })
+            if matches!(
+                source.kind(),
+                io::ErrorKind::PermissionDenied
+                    | io::ErrorKind::InvalidInput
+                    | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        },
+        synced => synced,
+    }
 }
 
 /// Create a private directory, or check the one there is.

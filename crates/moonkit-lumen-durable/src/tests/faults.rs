@@ -1,7 +1,7 @@
 use {
     super::support::*,
     crate::{
-        Error, SqliteWriter,
+        Error, SqliteStore, SqliteWriter,
         disk::{Moment, Step},
         marker::State,
     },
@@ -40,6 +40,31 @@ fn the_open_marker_is_synced_before_the_first_commit() {
             "{steps:?}"
         );
     }
+}
+
+/// The name of every directory on the way, before anything is in the session.
+#[test]
+fn a_new_sessions_directories_are_synced_before_its_marker() {
+    let synced = |store: &SqliteStore, session: &str| {
+        let (disk, trace) = traced();
+        drop(store.create_on(&scope(session), disk).unwrap());
+        let steps = finished(&trace);
+        let first = position(&steps, Step::MarkerWrite);
+        let count = |steps: &[Step]| {
+            let synced = steps.iter().filter(|step| **step == Step::ParentDirectory);
+            synced.count()
+        };
+        assert_eq!(count(&steps[first..]), 0, "{steps:?}");
+        count(&steps[..first])
+    };
+    let sandbox = Sandbox::new();
+    // The root's name and the session's. Again for the second session, since
+    // whoever made the root may have died before syncing it.
+    assert_eq!(synced(&sandbox.store, "one"), 2);
+    assert_eq!(synced(&sandbox.store, "two"), 2);
+    // Two more above the root, and the directory that was there already.
+    let store = SqliteStore::new(sandbox.root.path().join("a/b/sessions"), None);
+    assert_eq!(synced(&store, "one"), 5);
 }
 
 #[test]
