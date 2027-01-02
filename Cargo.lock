@@ -1971,6 +1971,7 @@ dependencies = [
  "moonkit-local",
  "moonkit-provider-setup",
  "moonkit-providers",
+ "moonkit-time",
  "regex",
  "rustix",
  "secrecy 0.10.3",

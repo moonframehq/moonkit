@@ -15,15 +15,18 @@ workspace = true
 default = []
 worker = [
     "dep:acp",
+    "dep:async-stream",
     "dep:async-trait",
     "dep:base64",
     "dep:cap-std",
+    "dep:futures-util",
     "dep:globset",
     "dep:ignore",
     "dep:libc",
     "dep:moonkit-harness",
     "dep:moonkit-provider-setup",
     "dep:moonkit-providers",
+    "dep:moonkit-time",
     "dep:regex",
     "dep:rustix",
     "dep:secrecy",
@@ -38,19 +41,23 @@ worker = [
     "dep:zeroize",
     "serde/rc",
 ]
-local = ["worker", "dep:async-stream", "dep:futures-util", "dep:moonkit-local", "moonkit-provider-setup/local-models"]
+local = ["worker", "dep:moonkit-local", "moonkit-provider-setup/local-models"]
+store-tests = ["worker"]
 
 [dependencies]
 acp = { optional = true, workspace = true }
+async-stream = { optional = true, workspace = true }
 async-trait = { optional = true, workspace = true }
 base64 = { optional = true, workspace = true }
 cap-std = { optional = true, workspace = true }
+futures-util = { optional = true, workspace = true }
 globset = { optional = true, workspace = true }
 ignore = { optional = true, workspace = true }
 moonkit-harness = { optional = true, workspace = true }
 moonkit-llm.workspace = true
 moonkit-provider-setup = { features = ["network"], optional = true, workspace = true }
 moonkit-providers = { features = ["http", "websocket"], optional = true, workspace = true }
+moonkit-time = { optional = true, workspace = true }
 regex = { optional = true, workspace = true }
 secrecy = { optional = true, workspace = true }
 secrecy08 = { optional = true, workspace = true }
@@ -65,8 +72,6 @@ uuid = { optional = true, workspace = true }
 zeroize = { optional = true, workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-async-stream = { optional = true, workspace = true }
-futures-util = { optional = true, workspace = true }
 moonkit-local = { features = ["gguf", "lifecycle"], optional = true, workspace = true }
 rustix = { optional = true, workspace = true }
 
