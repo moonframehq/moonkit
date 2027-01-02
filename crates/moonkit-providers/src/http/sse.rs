@@ -48,21 +48,45 @@ pub(super) struct Records<const LIMIT: usize = MAX_EVENT_BYTES> {
 impl<const LIMIT: usize> Records<LIMIT> {
     // A transport chunk can end inside a UTF-8 scalar, a CRLF or a JSON
     // token. Decode only whole lines and join data fields before parsing.
-    pub(super) fn push(&mut self, byte: u8) -> Result<Option<String>> {
-        Ok(self.push_named(byte)?.map(|(_, data)| data))
-    }
-
-    fn push_named(&mut self, byte: u8) -> Result<Option<(Option<&'static str>, String)>> {
-        if std::mem::replace(&mut self.after_cr, byte == b'\r') && byte == b'\n' {
-            return Ok(None);
-        }
-        if !matches!(byte, b'\r' | b'\n') {
-            if self.line.len() + self.data.len() >= LIMIT {
+    #[inline]
+    pub(super) fn next(
+        &mut self,
+        chunk: &mut &[u8],
+    ) -> Result<Option<(Option<&'static str>, String)>> {
+        while !chunk.is_empty() {
+            if std::mem::take(&mut self.after_cr)
+                && let Some(rest) = chunk.strip_prefix(b"\n")
+            {
+                *chunk = rest;
+                continue;
+            }
+            // Check the bound before growing the buffer, including bytes
+            // already accumulated across chunks and earlier data fields.
+            let end = chunk
+                .iter()
+                .position(|&b| matches!(b, b'\r' | b'\n'))
+                .unwrap_or(chunk.len());
+            if end > LIMIT - self.line.len() - self.data.len() {
                 return Err(Error::Protocol("SSE event too large".into()));
             }
-            self.line.push(byte);
-            return Ok(None);
+            match &chunk[..end] {
+                [byte] => self.line.push(*byte),
+                bytes => self.line.extend_from_slice(bytes),
+            }
+            let Some((&delimiter, rest)) = chunk[end..].split_first() else {
+                *chunk = &[];
+                return Ok(None);
+            };
+            *chunk = rest;
+            self.after_cr = delimiter == b'\r';
+            if let Some(record) = self.finish_line()? {
+                return Ok(Some(record));
+            }
         }
+        Ok(None)
+    }
+
+    fn finish_line(&mut self) -> Result<Option<(Option<&'static str>, String)>> {
         if !std::mem::replace(&mut self.started, true) && self.line.starts_with(b"\xef\xbb\xbf") {
             self.line.drain(..3);
         }
@@ -431,8 +455,8 @@ pub(super) fn events(
         let mut records = Records::<MAX_EVENT_BYTES>::default();
         let mut state = StreamState::new(protocol);
         while let Some(chunk) = response.chunk().await.map_err(transport::network)? {
-            for &byte in &chunk {
-                let Some((name,data)) = records.push_named(byte)? else { continue };
+            let mut rest = chunk.as_ref();
+            while let Some((name, data)) = records.next(&mut rest)? {
                 if data.trim().is_empty() { continue }
                 for event in state.decode(data.trim(),name)? {
                     if matches!(event, StreamEvent::Done(_)) {

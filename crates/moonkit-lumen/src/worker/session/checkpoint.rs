@@ -1,5 +1,5 @@
-//! Reuse JSON for an unchanged history prefix. The disk format stays a
-//! complete, independently readable and atomically replaced State.
+//! Full snapshots replace the file atomically. Reuse an unchanged history
+//! prefix when saving consecutive tool checkpoints or preference changes.
 
 use std::io::{self, BufWriter, Write};
 

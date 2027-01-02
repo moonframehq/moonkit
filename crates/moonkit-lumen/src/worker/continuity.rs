@@ -4,7 +4,7 @@
 
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use {
@@ -13,7 +13,11 @@ use {
     moonkit_llm::{ChatMessage, ContentPart, UserContent},
 };
 
-use super::{Session, out, routing::Destination, session::State};
+use super::{
+    Session, out,
+    routing::Destination,
+    session::{Append, State},
+};
 
 pub(super) const STORAGE: &str =
     "Could not save the completed step. Check the workspace before repeating any tool actions.";
@@ -107,7 +111,10 @@ enum Step<'a> {
 }
 
 #[derive(Default)]
-pub(super) struct Continuation(Mutex<Option<Pending>>);
+pub(super) struct Continuation {
+    pending: Mutex<Option<Pending>>,
+    appending: OnceLock<()>,
+}
 
 impl Continuation {
     pub(super) fn begin(
@@ -125,7 +132,7 @@ impl Continuation {
         state.history_choice = Some(choice.into());
         state.history_scope = scope;
         *self
-            .0
+            .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Pending {
             images,
@@ -142,7 +149,7 @@ impl Continuation {
     ) -> Result<bool, wire::Error> {
         let (path, mut state, pipeline) = {
             let mut guard = self
-                .0
+                .pending
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let pending = guard.as_mut().ok_or_else(wire::Error::internal_error)?;
@@ -171,7 +178,7 @@ impl Continuation {
                 .await
                 .map_err(|_| wire::Error::internal_error())?;
         let mut guard = self
-            .0
+            .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let pending = guard.as_mut().ok_or_else(wire::Error::internal_error)?;
@@ -194,11 +201,15 @@ impl Continuation {
             .await
             .map_err(|_| fail())?;
         let guard = self
-            .0
+            .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let pending = guard.as_ref().ok_or_else(fail)?;
         Ok((pending.path.clone(), pending.state.checkpoint.clone()))
+    }
+
+    pub(super) fn appending(&self) -> bool {
+        self.appending.get().is_some()
     }
 
     pub(super) async fn commit(
@@ -206,12 +217,38 @@ impl Continuation {
         session: &mut Session,
         history: Vec<ChatMessage>,
     ) -> Result<(), wire::Error> {
+        let plan = {
+            let guard = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let pending = guard.as_ref().ok_or_else(wire::Error::internal_error)?;
+            session.state.append_plan(&pending.state)
+        };
+        let history = if let Some(plan) = plan {
+            match plan
+                .apply(session, history, &self.appending)
+                .await
+                .map_err(|_| out::failure(STORAGE))?
+            {
+                Append::Saved => {
+                    self.pending
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    return Ok(());
+                },
+                Append::Snapshot(history) => history,
+            }
+        } else {
+            history
+        };
         session.sync_after_reply = self
             .save(history, Step::Answer(&mut session.state))
             .await
             .map_err(|_| out::failure(STORAGE))?;
         session.state = self
-            .0
+            .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
@@ -222,7 +259,7 @@ impl Continuation {
 
     pub(super) fn recover(&self, session: &mut Session) -> bool {
         let Some(pending) = self
-            .0
+            .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()

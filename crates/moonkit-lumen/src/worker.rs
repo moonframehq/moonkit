@@ -239,6 +239,9 @@ async fn drive(
             incoming = input.recv() => match incoming {
                 Some(Inbound::Response {id, result}) => {
                     if host.answer(id, &result).is_break() {
+                        if host.continuation.appending() {
+                            break turn.await;
+                        }
                         break host.cancelled_response();
                     }
                 }
@@ -252,6 +255,9 @@ async fn drive(
                 }
                 Some(Inbound::Notification { method, params })
                     if method == "session/cancel" && params["sessionId"] == host.id => {
+                        if host.continuation.appending() {
+                            break turn.await;
+                        }
                         break host.cancelled_response();
                     }
                 Some(Inbound::Request { id, method, params }) => {

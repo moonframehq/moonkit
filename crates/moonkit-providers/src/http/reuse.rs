@@ -78,19 +78,19 @@ struct Batch {
     format: Format,
     strict: bool,
     definitions: Vec<Value>,
-    converted: Vec<Value>,
+    converted: Arc<Vec<Value>>,
 }
 
 impl ToolSchemas {
     pub(super) fn chat(&self, tools: &[Value], strict: bool) -> Vec<Value> {
-        self.prepare(Format::Chat, tools, strict)
+        Arc::unwrap_or_clone(self.prepare(Format::Chat, tools, strict))
     }
 
-    pub(super) fn responses(&self, tools: &[Value], strict: bool) -> Vec<Value> {
+    pub(super) fn responses(&self, tools: &[Value], strict: bool) -> Arc<Vec<Value>> {
         self.prepare(Format::Responses, tools, strict)
     }
 
-    fn prepare(&self, format: Format, tools: &[Value], strict: bool) -> Vec<Value> {
+    fn prepare(&self, format: Format, tools: &[Value], strict: bool) -> Arc<Vec<Value>> {
         // Compare the entire active, ordered definition set. Neither tool
         // names alone nor a session ID proves the schemas are unchanged.
         let last = self
@@ -106,14 +106,14 @@ impl ToolSchemas {
             return batch.converted.clone();
         }
         // Keep the expensive normalization and cloning outside the lock.
-        let converted = match format {
+        let converted = Arc::new(match format {
             Format::Chat => openai_compat::to_openai_tools(tools, strict),
             Format::Responses => openai_compat::to_responses_api_tools(tools, strict),
-        };
+        });
         let mut remaining = 1024 * 1024;
         if tools
             .iter()
-            .chain(&converted)
+            .chain(converted.iter())
             .all(|value| fits(value, &mut remaining))
         {
             let batch = Arc::new(Batch {

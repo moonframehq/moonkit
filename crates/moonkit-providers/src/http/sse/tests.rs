@@ -1,6 +1,40 @@
 use super::{MAX_EVENT_BYTES, Records};
 
 #[test]
+fn every_chunk_split_preserves_names_and_record_boundaries() -> moonkit_llm::Result<()> {
+    let input = "\u{feff}event: ping\r\ndata: 🦀\rdata: two\r\n\r\ndata: end\n\n".as_bytes();
+    for i in 0..=input.len() {
+        let mut records = Records::<128>::default();
+        let mut output = Vec::new();
+        for mut chunk in [&input[..i], &input[i..]] {
+            while let Some(record) = records.next(&mut chunk)? {
+                output.push(record);
+            }
+            assert!(chunk.is_empty());
+        }
+        assert_eq!(
+            output,
+            [(Some("ping"), "🦀\ntwo".into()), (None, "end".into())],
+            "split at {i}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn consume_only_one_record_and_enforce_limit_on_the_next() -> moonkit_llm::Result<()> {
+    let mut records = Records::<8>::default();
+    let mut chunk = &b"data: ok\n\ndata: too long\n\n"[..];
+    assert_eq!(records.next(&mut chunk)?, Some((None, "ok".into())));
+    assert_eq!(chunk, b"data: too long\n\n");
+    assert!(matches!(
+        records.next(&mut chunk),
+        Err(moonkit_llm::Error::Protocol(_))
+    ));
+    Ok(())
+}
+
+#[test]
 fn utf8_crlf_and_multiline_data_survive_one_byte_chunks() -> moonkit_llm::Result<()> {
     let mut records = Records::<MAX_EVENT_BYTES>::default();
     let mut output = vec![];
@@ -8,7 +42,7 @@ fn utf8_crlf_and_multiline_data_survive_one_byte_chunks() -> moonkit_llm::Result
         ": comment\r\nevent: message\r\ndata: {\"text\":\r\ndata: \"🦀\"}\r\n\r\ndata: [DONE]\n\n"
             .bytes()
     {
-        if let Some(record) = records.push(byte)? {
+        if let Some((_, record)) = records.next(&mut &[byte][..])? {
             output.push(record)
         }
     }
@@ -21,7 +55,7 @@ fn only_the_stream_prefix_can_have_a_byte_order_mark() -> moonkit_llm::Result<()
     let mut records = Records::<128>::default();
     let mut output = Vec::new();
     for byte in "\u{feff}data: one\r\rdata: two\ndata\ndata: three\n\n".bytes() {
-        if let Some(record) = records.push(byte)? {
+        if let Some((_, record)) = records.next(&mut &[byte][..])? {
             output.push(record);
         }
     }
@@ -34,7 +68,7 @@ fn error_header_cannot_be_hidden_by_a_second_field() {
     let mut records = Records::<128>::default();
     let result = "event: error\nevent: message\ndata: [DONE]\n\n"
         .bytes()
-        .try_for_each(|b| records.push(b).map(drop));
+        .try_for_each(|b| records.next(&mut &[b][..]).map(drop));
     assert!(matches!(result, Err(moonkit_llm::Error::Protocol(_))));
 }
 
@@ -42,7 +76,9 @@ fn error_header_cannot_be_hidden_by_a_second_field() {
 fn limits_apply_to_both_an_open_line_and_joined_multiline_data() {
     for input in ["data: 12345678901", "data: 12345\ndata: 6789012"] {
         let mut records = Records::<16>::default();
-        let result = input.bytes().try_for_each(|b| records.push(b).map(drop));
+        let result = input
+            .bytes()
+            .try_for_each(|b| records.next(&mut &[b][..]).map(drop));
         assert!(matches!(result, Err(moonkit_llm::Error::Protocol(_))));
     }
 }

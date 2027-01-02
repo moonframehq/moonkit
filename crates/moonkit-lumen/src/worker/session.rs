@@ -2,6 +2,9 @@
 //! cannot reconstruct opaque tool metadata or original multimodal blocks.
 
 mod checkpoint;
+mod log;
+
+pub(super) use log::Append;
 
 use {
     crate::protocol::ModelStatus,
@@ -166,6 +169,8 @@ pub(super) struct State {
     pub(super) title: Option<String>,
     #[serde(skip)]
     encoded: checkpoint::Prefix,
+    #[serde(skip)]
+    cursor: log::Cursor,
     pub(super) history: Arc<Vec<ChatMessage>>,
 }
 
@@ -295,10 +300,7 @@ impl Session {
             if bytes.len() as u64 != length {
                 return Err(storage_error(()));
             }
-            let mut state: State = serde_json::from_slice(&bytes).map_err(storage_error)?;
-            if state.cwd != cwd || state.version != 1 {
-                return Err(storage_error(()));
-            }
+            let mut state = State::read_log(saved_path, &bytes, &cwd).map_err(storage_error)?;
             effects.remove_stale();
             super::routing::restore_origin(&mut state);
             state
@@ -318,6 +320,7 @@ impl Session {
                 mode: ToolMode::Auto,
                 title: None,
                 encoded: Default::default(),
+                cursor: Default::default(),
                 history: Arc::new(vec![ChatMessage::system(instructions())]),
             }
         };
@@ -383,12 +386,14 @@ impl Session {
         state
             .write_checkpoint(file.as_file_mut())
             .map_err(storage_error)?;
-        if file.as_file().metadata().map_err(storage_error)?.len() > MAX_HISTORY {
+        let size = file.as_file().metadata().map_err(storage_error)?.len();
+        if size > MAX_HISTORY {
             return Err(out::failure(
                 "Lumen session exceeds its private history limit",
             ));
         }
         file.as_file().sync_all().map_err(storage_error)?;
+        state.cursor = log::Cursor::snapshot(size);
         Ok(file)
     }
 

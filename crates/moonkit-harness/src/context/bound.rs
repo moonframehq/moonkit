@@ -45,6 +45,20 @@ fn json_bytes(value: &Value) -> Size<usize> {
     }
 }
 
+// A tighter upper bound for long text. Quote and backslash need one
+// extra byte. Any ASCII control character needs at most five more.
+fn text_bytes(text: &str) -> Size<usize> {
+    if text.len() < 128 {
+        return escaped(text);
+    }
+    let escapes = text
+        .as_bytes()
+        .iter()
+        .filter(|&&b| b < 32 || b == b'"' || b == b'\\')
+        .count();
+    Size(text.len()) + Size(escapes) * Size(5)
+}
+
 fn message_bytes(message: &ChatMessage) -> Option<Size<usize>> {
     // Each OpenAI message envelope fits in 128 bytes including a possible
     // sanitized 64-byte sender name. Defer images and provider metadata to
@@ -55,17 +69,17 @@ fn message_bytes(message: &ChatMessage) -> Option<Size<usize>> {
         | ChatMessage::User {
             content: UserContent::Text(content),
             ..
-        } => bytes += escaped(content),
+        } => bytes += text_bytes(content),
         ChatMessage::Tool {
             tool_call_id,
             content,
-        } => bytes += escaped(tool_call_id) + escaped(content),
+        } => bytes += escaped(tool_call_id) + text_bytes(content),
         ChatMessage::Assistant {
             content,
             tool_calls,
             ..
         } => {
-            bytes += escaped(content.as_deref().unwrap_or_default());
+            bytes += text_bytes(content.as_deref().unwrap_or_default());
             for call in tool_calls {
                 if call.metadata.is_some() {
                     return None;
